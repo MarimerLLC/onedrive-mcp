@@ -232,8 +232,8 @@ Each phase is one PR.
 4. **Sharing**: `create_sharing_link`.
 5. **Deploy and cut over**: `k8s/` manifests, release 1.0.0, then the [Migration](#migration)
    steps, which change the RockBot and lhotkalake-k8s repos in their own PRs.
-6. **Large downloads** (wanted; the 25 MiB inline cap is temporary): a `mode: "stash"` on `download_file` that streams the file to the staging
-   area and returns `{attachmentId, name, mime, size}`. RockBot's gateway already completes that
+6. **Large downloads** (wanted; the 25 MiB inline cap is temporary): a `mode: "stash"` on
+   `download_file` that streams the file to the staging area and returns `{attachmentId, name, mime, size}`. RockBot's gateway already completes that
    exchange (`GET`, then `DELETE`) when the tool is listed under `inbound.tools` and the model
    passes `mode: "save"`. mini-RockBot has no stash client yet, so it is a follow-up there.
 
