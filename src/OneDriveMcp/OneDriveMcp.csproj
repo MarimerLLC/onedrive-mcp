@@ -1,0 +1,15 @@
+<Project Sdk="Microsoft.NET.Sdk.Web">
+  <PropertyGroup>
+    <AssemblyName>OneDriveMcp</AssemblyName>
+    <RootNamespace>OneDriveMcp</RootNamespace>
+    <UserSecretsId>onedrive-mcp-5f1c2a7e</UserSecretsId>
+  </PropertyGroup>
+  <ItemGroup>
+    <PackageReference Include="ModelContextProtocol.AspNetCore" />
+    <PackageReference Include="Microsoft.Identity.Client" />
+    <PackageReference Include="Microsoft.Identity.Client.Extensions.Msal" />
+  </ItemGroup>
+  <ItemGroup>
+    <InternalsVisibleTo Include="OneDriveMcp.Tests" />
+  </ItemGroup>
+</Project>

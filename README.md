@@ -9,7 +9,17 @@ is a OneDrive path.
 
 One deployment serves several Microsoft accounts (work/school and personal).
 
-Status: design. See [docs/design.md](docs/design.md).
+Status: phase 1 of 6 (skeleton: accounts, sign-in, API-key auth, `list_accounts`).
+
+- [docs/design.md](docs/design.md): design, tools and phase plan
+- [docs/setup.md](docs/setup.md): app registration, configuration, sign-in
+
+## Build and test
+
+```bash
+dotnet test OneDriveMcp.slnx
+docker build -t onedrive-mcp .
+```
 
 ## License
 
