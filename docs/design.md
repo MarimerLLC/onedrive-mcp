@@ -94,7 +94,14 @@ Each item carries either `base64Content` or `attachmentId`.
 endpoints (`201` with `{attachmentId, name, contentType, size, expiresAt}`, `404` when unknown or expired)
 and sit behind the same authorization as `/mcp`. Unlike Adjutant's in-memory store, staged files
 go to a disk-backed temporary area (`emptyDir`) with a time-to-live (default 30 minutes), a
-per-file cap and a total cap. An `attachmentId` is consumed when an upload uses it.
+per-file cap (default 256 MiB) and a total cap (default 1 GiB). An `attachmentId` is consumed
+when an upload uses it. With an `attachmentId`, `name` is optional and defaults to the file name
+sent with the multipart upload, because RockBot's gateway replaces `path` with `attachmentId`
+alone. The store's index is in memory, so a restart forgets staged files and deletes them.
+
+An item that still has a `path` when it reaches the server (a host that doesn't convert local
+paths) is refused with a message saying to send `base64Content` or `attachmentId`. Every item is
+checked before anything is uploaded.
 
 To Graph, files up to 4 MiB go up in a single `PUT .../content`. Larger files use an upload
 session (`createUploadSession`), streamed from the staged file in 10 MiB chunks, a multiple of
@@ -152,8 +159,11 @@ from Adjutant's, so a problem with one doesn't spread to the other:
   cluster.
 - **Graph access**: a typed `HttpClient` against `https://graph.microsoft.com/v1.0` with
   `System.Text.Json`, not the Microsoft Graph SDK. About a dozen endpoints are used, and plain HTTP
-  makes streaming uploads and downloads simple and keeps the image small. Throttling (`429`/`503`)
-  honors `Retry-After`, with a bounded number of retries.
+  makes streaming uploads and downloads simple and keeps the image small. Throttling (`429`, or
+  `503` with `Retry-After`) is retried for any request, honoring `Retry-After` up to 30 seconds. A
+  bare `503` or `504` is retried only for reads, because it can arrive after a create or copy has
+  already happened. A failed upload-session chunk is retried from wherever the session says it
+  is, so a chunk that landed despite an error isn't sent twice.
 - **Errors**: Graph failures become `isError: true` results with an actionable message (not
   found, name conflict, not signed in, quota exceeded, throttled). A success body never carries
   an error. RockBot already has to compensate for servers that do that.
@@ -184,6 +194,10 @@ Every tool that takes one accepts either.
 Notes:
 
 - `conflictBehavior` defaults to `fail`, so nothing is overwritten unless the caller asks for it.
+  `upload_file` and `write_text_file` are not marked destructive even with `replace`, because
+  OneDrive keeps the previous version. `delete_item` is the only destructive tool.
+- `copy_item` waits up to 30 seconds for Graph's background copy, polling the monitor URL without
+  the token, then reports `inProgress` if it hasn't finished.
 - An `anonymous` link is the way data leaves the account, so it is marked open-world for the
   approval gate. Personal Microsoft accounts don't support `organization` scope, and the tool says
   so instead of failing with Graph's error.

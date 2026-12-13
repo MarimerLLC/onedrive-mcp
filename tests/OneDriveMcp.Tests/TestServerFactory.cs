@@ -24,6 +24,8 @@ internal sealed class TestServerFactory : WebApplicationFactory<Program>
         ["OneDrive:Accounts:personal:Tenant"] = "consumers",
         ["OneDrive:Accounts:marimer:Tenant"] = "organizations",
         ["Mcp:ApiKeys:0"] = ApiKey,
+        // Each host wipes its staging directory at startup, so parallel hosts need their own.
+        ["Attachments:Directory"] = Path.Combine(Path.GetTempPath(), "onedrive-mcp-tests", Guid.NewGuid().ToString("N")),
     };
 
     protected override void ConfigureWebHost(IWebHostBuilder builder)
@@ -37,7 +39,12 @@ internal sealed class TestServerFactory : WebApplicationFactory<Program>
             services.AddSingleton<ITokenSource>(Tokens);
             services.AddHttpClient<GraphClient>().ConfigurePrimaryHttpMessageHandler(() => Graph);
             services.AddHttpClient(GraphClient.ContentClientName).ConfigurePrimaryHttpMessageHandler(() => Graph);
-            services.Configure<GraphRetryOptions>(o => o.Delay = (_, _) => Task.CompletedTask);
+            services.Configure<GraphRetryOptions>(o =>
+            {
+                o.Delay = (_, _) => Task.CompletedTask;
+                o.OperationWait = TimeSpan.FromMilliseconds(200);
+            });
+            services.AddHttpClient(GraphClient.MonitorClientName).ConfigurePrimaryHttpMessageHandler(() => Graph);
         });
     }
 

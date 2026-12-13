@@ -23,12 +23,13 @@ WORKDIR /app
 # `onedrive-mcp signin <account>` and friends, for `kubectl exec`.
 RUN printf '#!/bin/sh\ncd /app && exec dotnet /app/OneDriveMcp.dll "$@"\n' > /usr/local/bin/onedrive-mcp \
     && chmod 755 /usr/local/bin/onedrive-mcp \
-    && mkdir -p /data && chown app:app /data
+    && mkdir -p /data /staging && chown app:app /data /staging
 
 COPY --from=build /app/publish .
 
 ENV ASPNETCORE_HTTP_PORTS=8080 \
-    OneDrive__DataPath=/data
+    OneDrive__DataPath=/data \
+    Attachments__Directory=/staging
 EXPOSE 8080
 VOLUME /data
 

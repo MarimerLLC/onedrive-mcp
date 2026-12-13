@@ -90,3 +90,31 @@ A tool call on an account that isn't signed in returns an error naming the accou
 
 The MCP endpoint is `http://<host>:8080/mcp` (Streamable HTTP). Send the key as
 `Authorization: Bearer <key>` or `X-Api-Key: <key>`. `/healthz` needs no key.
+
+`/attachments` stages files for `upload_file` and takes the same key. For RockBot, give the server
+this `attachments` block in `mcp.json`, so the model can pass `{ "path": "/rockbot/shared/..." }`
+items to `upload_file` and the bridge sends the bytes:
+
+```json
+"attachments": {
+  "thresholdBytes": 262144,
+  "uploadFieldName": "file",
+  "endpointPath": "/attachments",
+  "outbound": { "paramPaths": ["files[*]"] }
+}
+```
+
+Downloads need no configuration: RockBot and mini-RockBot both save the embedded file that
+`download_file` returns.
+
+| Setting | Default | |
+|---|---|---|
+| `Download:InlineMaxBytes` | 25 MiB | largest `download_file` |
+| `Download:TextMaxBytes` | 256 KiB | largest `read_text_file` |
+| `Upload:InlineMaxBytes` | 25 MiB | largest `base64Content` or `write_text_file` text |
+| `Upload:SimpleUploadMaxBytes` | 4 MiB | above this, an upload session |
+| `Upload:ChunkBytes` | 10 MiB | upload session chunk, a multiple of 320 KiB |
+| `Attachments:Directory` | `/staging` in the image | staged files |
+| `Attachments:TimeToLive` | 30 minutes | |
+| `Attachments:MaxFileBytes` | 256 MiB | |
+| `Attachments:MaxTotalBytes` | 1 GiB | |
