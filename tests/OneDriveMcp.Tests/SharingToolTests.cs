@@ -159,12 +159,19 @@ public sealed class SharingToolTests
     }
 
     [TestMethod]
-    public async Task A_reused_link_gets_the_requested_expiry()
+    public async Task A_reused_link_gets_the_requested_expiry_once_confirmed()
     {
         await using var factory = SignedIn();
+        var patched = false;
         factory.Graph
             .On(HttpMethod.Patch, "me/drive/items/I1/permissions/perm1", _ =>
-                FakeGraphHandler.Json("""{"id":"perm1","expirationDateTime":"2027-01-01T00:00:00Z"}"""))
+            {
+                patched = true;
+                return FakeGraphHandler.Json("""{"id":"perm1"}""");
+            })
+            .On(HttpMethod.Get, "me/drive/items/I1/permissions/perm1", _ => FakeGraphHandler.Json(patched
+                ? $$"""{"id":"perm1","expirationDateTime":"{{OneDriveMcp.Tools.SharingTools.Iso(DateTimeOffset.UtcNow.AddDays(7))}}"}"""
+                : """{"id":"perm1"}"""))
             .On(HttpMethod.Post, "/createLink", _ => FakeGraphHandler.Json(Created, HttpStatusCode.OK));
         Item(factory, "me/drive/root:/a.txt:", permissions: """{"value":[{"id":"perm1"}]}""");
 
@@ -173,12 +180,28 @@ public sealed class SharingToolTests
         Assert.IsFalse(result.IsError ?? false, Text(result));
         var link = JsonDocument.Parse(Text(result)).RootElement.GetProperty("link");
         Assert.AreEqual("https://example.sharepoint.com/:t:/x", link.GetProperty("url").GetString());
-        Assert.AreEqual("2027-01-01T00:00:00+00:00", link.GetProperty("expires").GetString());
-        StringAssert.Contains(factory.Graph.Requests.Single(r => r.Method == "PATCH").BodyText, "expirationDateTime");
+        Assert.IsTrue(link.TryGetProperty("expires", out _));
     }
 
     [TestMethod]
-    public async Task A_reused_link_that_cannot_take_the_expiry_is_an_error_naming_the_live_link()
+    public async Task A_patch_that_changes_nothing_is_reported_as_a_failure()
+    {
+        await using var factory = SignedIn();
+        factory.Graph
+            .On(HttpMethod.Patch, "/permissions/perm1", _ => FakeGraphHandler.Json("""{"id":"perm1"}"""))
+            .On(HttpMethod.Get, "me/drive/items/I1/permissions/perm1", _ => FakeGraphHandler.Json("""{"id":"perm1"}"""))
+            .On(HttpMethod.Post, "/createLink", _ => FakeGraphHandler.Json(Created, HttpStatusCode.OK));
+        Item(factory, "me/drive/root:/a.txt:", permissions: """{"value":[{"id":"perm1"}]}""");
+
+        var result = await CallAsync(factory, new() { ["account"] = "marimer", ["path"] = "/a.txt", ["expiresInDays"] = 7 });
+
+        Assert.IsTrue(result.IsError);
+        StringAssert.Contains(Text(result), "kept no expiry");
+        StringAssert.Contains(Text(result), "still active: https://example.sharepoint.com/:t:/x");
+    }
+
+    [TestMethod]
+    public async Task A_refused_patch_is_reported_naming_the_live_link()
     {
         await using var factory = SignedIn();
         factory.Graph
@@ -191,7 +214,21 @@ public sealed class SharingToolTests
 
         Assert.IsTrue(result.IsError);
         StringAssert.Contains(Text(result), "with no expiry");
+        StringAssert.Contains(Text(result), "notAllowed");
         StringAssert.Contains(Text(result), "still active: https://example.sharepoint.com/:t:/x");
+    }
+
+    [TestMethod]
+    public async Task A_link_created_by_someone_else_meanwhile_counts_as_reused()
+    {
+        await using var factory = SignedIn();
+        // The listing ran before the other caller's link existed, so its ID is unknown, but Graph says 200.
+        factory.Graph.On(HttpMethod.Post, "/createLink", _ => FakeGraphHandler.Json(Created, HttpStatusCode.OK));
+        Item(factory, "me/drive/root:/a.txt:");
+
+        var result = await CallAsync(factory, new() { ["account"] = "marimer", ["path"] = "/a.txt" });
+
+        Assert.IsTrue(JsonDocument.Parse(Text(result)).RootElement.GetProperty("reusedExisting").GetBoolean());
     }
 
     [TestMethod]
@@ -234,6 +271,7 @@ public sealed class SharingToolTests
         var tool = (await client.ListToolsAsync()).Single(t => t.Name == "create_sharing_link");
 
         Assert.IsTrue(tool.ProtocolTool.Annotations?.OpenWorldHint);
+        Assert.IsFalse(tool.ProtocolTool.Annotations?.IdempotentHint, "repeating with expiresInDays moves the expiry");
         Assert.IsFalse(tool.ProtocolTool.Annotations?.ReadOnlyHint);
         Assert.IsFalse(tool.ProtocolTool.Annotations?.DestructiveHint);
     }

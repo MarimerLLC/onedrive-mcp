@@ -13,14 +13,15 @@ namespace OneDriveMcp.Tools;
 public sealed class SharingTools(AccountResolver accounts, ITokenSource tokens, GraphClient graph, TimeProvider time)
 {
     [McpServerTool(Name = "create_sharing_link", Title = "Create a OneDrive sharing link",
-        ReadOnly = false, Destructive = false, Idempotent = true, OpenWorld = true)]
+        ReadOnly = false, Destructive = false, Idempotent = false, OpenWorld = true)]
     [Description(
         "Creates a link that shares a OneDrive file or folder, and returns its URL. 'type' is 'view' " +
         "(default) or 'edit'. 'scope' is 'organization' (people in the work account's organization; " +
         "the default for work accounts) or 'anonymous' (anyone who has the link, including people " +
         "outside; with 'edit' they can change or delete the item). Personal accounts only offer " +
         "'anonymous', and you must ask for it explicitly. If a link of the same type and scope " +
-        "already exists, OneDrive returns that one; a requested expiry is then applied to it.")]
+        "already exists, OneDrive returns that one; if a requested expiry can't be set on it, the call " +
+        "fails and says which link is still active. Each call with expiresInDays counts from now.")]
     public Task<string> CreateSharingLink(
         [Description(DriveTools.AccountDescription)] string? account = null,
         [Description(DriveTools.PathDescription)] string? path = null,
@@ -90,7 +91,9 @@ public sealed class SharingTools(AccountResolver accounts, ITokenSource tokens, 
             // Graph hands back an existing link of the same type and scope as it is, ignoring the
             // requested expiry. The permission ID says whether it was there before; the status code
             // is the fallback when the item's permissions couldn't be listed.
-            var reused = before?.Contains(permission.Id) ?? status == HttpStatusCode.OK;
+            // Either signal means reuse: an ID seen before, or 200 (a link created by someone else
+            // between the listing and this call has a new ID but still comes back as 200).
+            var reused = before?.Contains(permission.Id) == true || status == HttpStatusCode.OK;
             if (reused && expires is { } wanted && !SameMoment(permission.ExpirationDateTime, wanted))
                 permission = await SetExpiryAsync(name, address, permission, linkScope, linkType, wanted, cancellationToken);
 
@@ -131,30 +134,44 @@ public sealed class SharingTools(AccountResolver accounts, ITokenSource tokens, 
         }
     }
 
+    /// <summary>
+    /// Sets a reused link's expiry, then reads the permission back: Graph v1.0 documents only
+    /// <c>roles</c> as updatable, so a PATCH that "succeeds" may have changed nothing. Only an expiry
+    /// OneDrive confirms is reported; anything else fails naming the link that is still active.
+    /// </summary>
     private async Task<Permission> SetExpiryAsync(
         string account, ItemAddress item, Permission existing, string scope, string type, DateTimeOffset wanted,
         CancellationToken cancellationToken)
     {
+        var permissionUrl = item.Relation($"permissions/{Uri.EscapeDataString(existing.Id!)}");
+        string reason;
         try
         {
-            var updated = await graph.SendJsonAsync<Permission>(account, HttpMethod.Patch,
-                item.Relation($"permissions/{Uri.EscapeDataString(existing.Id!)}"),
+            await graph.SendJsonAsync<Permission>(account, HttpMethod.Patch, permissionUrl,
                 new Dictionary<string, object> { ["expirationDateTime"] = Iso(wanted) }, cancellationToken);
-            return new Permission
+            var confirmed = await graph.GetJsonAsync<Permission>(account, permissionUrl, cancellationToken);
+            if (SameMoment(confirmed.ExpirationDateTime, wanted))
             {
-                Id = existing.Id,
-                ExpirationDateTime = updated?.ExpirationDateTime ?? wanted,
-                Link = updated?.Link?.WebUrl is null ? existing.Link : updated.Link,
-            };
+                return new Permission
+                {
+                    Id = existing.Id,
+                    ExpirationDateTime = confirmed.ExpirationDateTime,
+                    Link = confirmed.Link?.WebUrl is null ? existing.Link : confirmed.Link,
+                };
+            }
+            reason = "it accepted the change but kept " +
+                (confirmed.ExpirationDateTime is { } kept ? $"the expiry {Iso(kept)}" : "no expiry");
         }
         catch (GraphException ex)
         {
-            var current = existing.ExpirationDateTime is { } e ? $"expiring {Iso(e)}" : "with no expiry";
-            throw new McpException(
-                $"An {scope} {type} link already exists for this item, {current}, and OneDrive wouldn't change " +
-                $"its expiry ({ex.Code ?? ((int)ex.Status).ToString(CultureInfo.InvariantCulture)}: {ex.Message}). " +
-                $"That link is still active: {existing.Link?.WebUrl}", ex);
+            reason = $"{ex.Code ?? ((int)ex.Status).ToString(CultureInfo.InvariantCulture)}: {ex.Message}";
         }
+
+        var current = existing.ExpirationDateTime is { } e ? $"expiring {Iso(e)}" : "with no expiry";
+        throw new McpException(
+            $"An {scope} {type} link already exists for this item, {current}, and OneDrive wouldn't give it the " +
+            $"requested expiry ({reason}). That link is still active: {existing.Link?.WebUrl} . To get an " +
+            "expiring link, remove the existing one in OneDrive (Manage access) and ask again.");
     }
 
     internal static string Iso(DateTimeOffset at) =>

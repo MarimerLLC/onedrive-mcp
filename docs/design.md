@@ -189,7 +189,7 @@ Every tool that takes one accepts either.
 | `move_item` | Move and/or rename an item | write |
 | `copy_item` | Copy an item; waits for Graph's async copy up to a timeout, then returns the monitor state | write |
 | `delete_item` | Delete an item to the OneDrive recycle bin | **destructive** |
-| `create_sharing_link` | A `view` or `edit` link; `scope` is `organization` (default for work accounts) or `anonymous`, with optional expiry | write, open-world |
+| `create_sharing_link` | A `view` or `edit` link; `scope` is `organization` (default for work accounts) or `anonymous`, with optional expiry | write, open-world, not idempotent |
 
 Notes:
 
@@ -205,10 +205,12 @@ Notes:
   Whether an account is personal comes from its `Tenant` (`consumers` or the personal-account
   tenant ID) or, failing that, from the signed-in identity's home tenant.
 - Graph returns an existing link of the same type and scope instead of a new one, ignoring a
-  requested expiry. The tool lists the item's permissions first and reports `reusedExisting` by
-  permission ID (falling back to `200` versus `201` when the list is refused). A requested expiry
-  is then applied to the reused link with a PATCH; if OneDrive refuses, the call fails and names
-  the link that is still active. The drive root can't be shared, by path or by item ID. Anonymous
+  requested expiry. The tool lists the item's permissions first and reports `reusedExisting` when
+  the permission ID was already there or Graph answered `200`. A requested expiry is then applied
+  to the reused link with a PATCH and confirmed by reading the permission back, because Graph v1.0
+  documents only `roles` as updatable (personal OneDrive accepted it in testing; work accounts may
+  not). If OneDrive refuses or keeps the old expiry, the call fails and names the link that is
+  still active. The tool is not marked idempotent: each call with `expiresInDays` counts from now. The drive root can't be shared, by path or by item ID. Anonymous
   links carry a note saying who can open them, or change them for `edit`. Removing a link is not
   offered yet; deleting the item removes its links.
 - Tool descriptions state that paths are OneDrive paths, and that `download_file` saves the file
