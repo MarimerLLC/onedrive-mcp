@@ -45,7 +45,8 @@ builder.Services.AddMcpServer(options =>
     .WithTools<AccountTools>()
     .WithTools<DriveTools>()
     .WithTools<FileTools>()
-    .WithTools<WriteTools>();
+    .WithTools<WriteTools>()
+    .WithTools<SharingTools>();
 
 builder.Services.AddHealthChecks();
 

@@ -29,11 +29,11 @@ public sealed class MsalTokenSource(IOptions<OneDriveOptions> options, ILogger<M
         try
         {
             await app.AcquireTokenSilent(Scopes, cached).ExecuteAsync(cancellationToken);
-            return new SignInState(true, cached.Username);
+            return new SignInState(true, cached.Username, cached.HomeAccountId?.TenantId);
         }
         catch (MsalUiRequiredException)
         {
-            return new SignInState(false, cached.Username);
+            return new SignInState(false, cached.Username, cached.HomeAccountId?.TenantId);
         }
     }
 

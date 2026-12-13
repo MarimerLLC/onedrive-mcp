@@ -35,7 +35,7 @@ public sealed class AccountResolver(IOptions<OneDriveOptions> options)
     public string KindOf(string account) =>
         _options.Accounts[account].Tenant.ToLowerInvariant() switch
         {
-            "consumers" => "personal",
+            "consumers" or SignInState.MsaTenantId => "personal",
             "common" => "any",
             _ => "work",
         };
