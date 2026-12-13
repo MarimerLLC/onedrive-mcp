@@ -4,6 +4,7 @@ using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.DependencyInjection.Extensions;
 using ModelContextProtocol.Client;
 using OneDriveMcp.Accounts;
+using OneDriveMcp.Graph;
 
 namespace OneDriveMcp.Tests;
 
@@ -13,6 +14,8 @@ internal sealed class TestServerFactory : WebApplicationFactory<Program>
     public const string ApiKey = "test-key-0123456789abcdef0123456789abcdef";
 
     public FakeTokenSource Tokens { get; } = new();
+
+    public FakeGraphHandler Graph { get; } = new();
 
     public Dictionary<string, string?> Settings { get; } = new()
     {
@@ -32,6 +35,9 @@ internal sealed class TestServerFactory : WebApplicationFactory<Program>
         {
             services.RemoveAll<ITokenSource>();
             services.AddSingleton<ITokenSource>(Tokens);
+            services.AddHttpClient<GraphClient>().ConfigurePrimaryHttpMessageHandler(() => Graph);
+            services.AddHttpClient(GraphClient.ContentClientName).ConfigurePrimaryHttpMessageHandler(() => Graph);
+            services.Configure<GraphRetryOptions>(o => o.Delay = (_, _) => Task.CompletedTask);
         });
     }
 

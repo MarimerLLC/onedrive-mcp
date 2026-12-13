@@ -12,6 +12,7 @@ if (args.Length > 0 && SignInCommand.Verbs.Contains(args[0], StringComparer.Ordi
 var builder = WebApplication.CreateBuilder(args);
 
 builder.Services.AddOneDriveAccounts(builder.Configuration);
+builder.Services.AddOneDriveGraph(builder.Configuration);
 
 builder.Services.AddOptions<McpOptions>()
     .Bind(builder.Configuration.GetSection(McpOptions.SectionName))
@@ -37,7 +38,9 @@ builder.Services.AddMcpServer(options =>
             "the account names the other tools take.";
     })
     .WithHttpTransport()
-    .WithTools<AccountTools>();
+    .WithTools<AccountTools>()
+    .WithTools<DriveTools>()
+    .WithTools<FileTools>();
 
 builder.Services.AddHealthChecks();
 
