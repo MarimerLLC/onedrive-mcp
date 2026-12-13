@@ -127,8 +127,8 @@ Accounts are configured, not discovered:
   configured, it may be left out. `list_accounts` returns the names, tenant type and sign-in
   state.
 
-**App registration.** A new registration, separate from Adjutant's, so a problem with one
-doesn't spread to the other:
+**App registration.** A new registration in the Marimer tenant, separate from Adjutant's, so a
+problem with one doesn't spread to the other:
 
 - supported accounts: any organizational directory and personal Microsoft accounts;
 - public client flows enabled (device code), with no secret;
@@ -232,7 +232,7 @@ Each phase is one PR.
 4. **Sharing**: `create_sharing_link`.
 5. **Deploy and cut over**: `k8s/` manifests, release 1.0.0, then the [Migration](#migration)
    steps, which change the RockBot and lhotkalake-k8s repos in their own PRs.
-6. **Large downloads**: a `mode: "stash"` on `download_file` that streams the file to the staging
+6. **Large downloads** (wanted; the 25 MiB inline cap is temporary): a `mode: "stash"` on `download_file` that streams the file to the staging
    area and returns `{attachmentId, name, mime, size}`. RockBot's gateway already completes that
    exchange (`GET`, then `DELETE`) when the tool is listed under `inbound.tools` and the model
    passes `mode: "save"`. mini-RockBot has no stash client yet, so it is a follow-up there.
@@ -252,11 +252,12 @@ check against the personal account is done before each release.
 - An `rb` helper in mini-RockBot that turns a workspace file into `base64Content`, if scripts
   find encoding it themselves clumsy.
 
-## Open questions
+## Decisions
 
-1. **App registration home.** Which tenant owns the new registration? Marimer's Entra directory
-   still works (only the SharePoint and Teams service principals were disabled), but if the
-   tenant is going away, the registration should live elsewhere.
-2. **Inline download cap.** Is 25 MiB right? Above it, files wait for phase 6.
-3. **Accounts.** Are there more than `personal` and `marimer`, for example a Xebia OneDrive?
-   That would also need Xebia admin consent, the same gate as the M365 gateway.
+Settled in review of PR #1 (2026-12-12):
+
+1. **App registration home**: the Marimer tenant.
+2. **Inline download cap**: 25 MiB for now. Larger files are wanted, so phase 6 (stash
+   downloads) is planned work, not optional.
+3. **Accounts**: `personal` and `marimer`. Adding one later is a configuration change plus a
+   sign-in.
