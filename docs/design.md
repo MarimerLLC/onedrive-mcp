@@ -200,7 +200,11 @@ Notes:
   the token, then reports `inProgress` if it hasn't finished.
 - An `anonymous` link is the way data leaves the account, so it is marked open-world for the
   approval gate. Personal Microsoft accounts don't support `organization` scope, and the tool says
-  so instead of failing with Graph's error.
+  so instead of failing with Graph's error. On a personal account `scope` has no default: the
+  caller must pass `anonymous`, so a public link is never created by leaving the argument out.
+  Graph returns an existing link of the same type and scope instead of a new one (`200` rather
+  than `201`), and the result says so with `reusedExisting`. Removing a link is not offered yet;
+  deleting the item removes its links.
 - Tool descriptions state that paths are OneDrive paths, and that `download_file` saves the file
   for the host while `read_text_file` returns its text.
 

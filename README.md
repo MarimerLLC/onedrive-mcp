@@ -9,7 +9,7 @@ is a OneDrive path.
 
 One deployment serves several Microsoft accounts (work/school and personal).
 
-Status: phase 3 of 6 (read and write tools, `/attachments` staging).
+Status: phase 4 of 6 (read, write and sharing tools, `/attachments` staging). Next: deployment.
 
 - [docs/design.md](docs/design.md): design, tools and phase plan
 - [docs/setup.md](docs/setup.md): app registration, configuration, sign-in

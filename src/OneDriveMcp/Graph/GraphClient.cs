@@ -66,13 +66,18 @@ public sealed class GraphClient(
     /// response (204).
     /// </summary>
     public async Task<T?> SendJsonAsync<T>(
+        string account, HttpMethod method, string relativeUrl, object? body, CancellationToken cancellationToken) =>
+        (await SendJsonWithStatusAsync<T>(account, method, relativeUrl, body, cancellationToken)).Value;
+
+    /// <summary><see cref="SendJsonAsync{T}"/>, plus the success status (for example 200 versus 201).</summary>
+    public async Task<(T? Value, HttpStatusCode Status)> SendJsonWithStatusAsync<T>(
         string account, HttpMethod method, string relativeUrl, object? body, CancellationToken cancellationToken)
     {
         using var response = await SendAsync(account, () => new HttpRequestMessage(method, relativeUrl)
         {
             Content = body is null ? null : JsonContent.Create(body, options: Json),
         }, cancellationToken);
-        return await ReadJsonOrDefaultAsync<T>(response, cancellationToken);
+        return (await ReadJsonOrDefaultAsync<T>(response, cancellationToken), response.StatusCode);
     }
 
     /// <summary>Starts an async Graph operation (copy) and returns its monitor URL.</summary>
