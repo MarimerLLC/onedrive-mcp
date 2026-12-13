@@ -202,9 +202,15 @@ Notes:
   approval gate. Personal Microsoft accounts don't support `organization` scope, and the tool says
   so instead of failing with Graph's error. On a personal account `scope` has no default: the
   caller must pass `anonymous`, so a public link is never created by leaving the argument out.
-  Graph returns an existing link of the same type and scope instead of a new one (`200` rather
-  than `201`), and the result says so with `reusedExisting`. Removing a link is not offered yet;
-  deleting the item removes its links.
+  Whether an account is personal comes from its `Tenant` (`consumers` or the personal-account
+  tenant ID) or, failing that, from the signed-in identity's home tenant.
+- Graph returns an existing link of the same type and scope instead of a new one, ignoring a
+  requested expiry. The tool lists the item's permissions first and reports `reusedExisting` by
+  permission ID (falling back to `200` versus `201` when the list is refused). A requested expiry
+  is then applied to the reused link with a PATCH; if OneDrive refuses, the call fails and names
+  the link that is still active. The drive root can't be shared, by path or by item ID. Anonymous
+  links carry a note saying who can open them, or change them for `edit`. Removing a link is not
+  offered yet; deleting the item removes its links.
 - Tool descriptions state that paths are OneDrive paths, and that `download_file` saves the file
   for the host while `read_text_file` returns its text.
 

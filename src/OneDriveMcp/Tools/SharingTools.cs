@@ -1,4 +1,5 @@
 using System.ComponentModel;
+using System.Globalization;
 using System.Net;
 using System.Text.Json;
 using ModelContextProtocol;
@@ -9,7 +10,7 @@ using OneDriveMcp.Graph;
 namespace OneDriveMcp.Tools;
 
 [McpServerToolType]
-public sealed class SharingTools(AccountResolver accounts, GraphClient graph, TimeProvider time)
+public sealed class SharingTools(AccountResolver accounts, ITokenSource tokens, GraphClient graph, TimeProvider time)
 {
     [McpServerTool(Name = "create_sharing_link", Title = "Create a OneDrive sharing link",
         ReadOnly = false, Destructive = false, Idempotent = true, OpenWorld = true)]
@@ -17,8 +18,9 @@ public sealed class SharingTools(AccountResolver accounts, GraphClient graph, Ti
         "Creates a link that shares a OneDrive file or folder, and returns its URL. 'type' is 'view' " +
         "(default) or 'edit'. 'scope' is 'organization' (people in the work account's organization; " +
         "the default for work accounts) or 'anonymous' (anyone who has the link, including people " +
-        "outside). Personal accounts only offer 'anonymous', and you must ask for it explicitly. If " +
-        "a link of the same type and scope already exists, OneDrive returns that one.")]
+        "outside; with 'edit' they can change or delete the item). Personal accounts only offer " +
+        "'anonymous', and you must ask for it explicitly. If a link of the same type and scope " +
+        "already exists, OneDrive returns that one; a requested expiry is then applied to it.")]
     public Task<string> CreateSharingLink(
         [Description(DriveTools.AccountDescription)] string? account = null,
         [Description(DriveTools.PathDescription)] string? path = null,
@@ -31,7 +33,7 @@ public sealed class SharingTools(AccountResolver accounts, GraphClient graph, Ti
         var name = accounts.Resolve(account);
         var item = ItemAddress.From(path, itemId);
         if (item.Path == "/")
-            throw new McpException("Share a folder or file, not the whole drive.");
+            throw new McpException(NotTheDrive);
 
         var linkType = type?.Trim().ToLowerInvariant() switch
         {
@@ -39,35 +41,58 @@ public sealed class SharingTools(AccountResolver accounts, GraphClient graph, Ti
             "edit" => "edit",
             _ => throw new McpException("'type' must be 'view' or 'edit'."),
         };
-
-        var personal = accounts.KindOf(name) == "personal";
-        var linkScope = scope?.Trim().ToLowerInvariant() switch
+        var requestedScope = scope?.Trim().ToLowerInvariant() switch
         {
-            null or "" when personal => throw new McpException(
-                $"Account '{name}' is a personal account, whose only link is 'anonymous': anyone who has the " +
-                "link can open it. Pass scope 'anonymous' to create one."),
-            null or "" => "organization",
-            "organization" when personal => throw new McpException(
-                $"Account '{name}' is a personal account, which has no organization. Its only link is " +
-                "'anonymous' (anyone who has the link); pass scope 'anonymous' if that is what you want."),
+            null or "" => null,
             "organization" => "organization",
             "anonymous" => "anonymous",
             _ => throw new McpException("'scope' must be 'organization' or 'anonymous'."),
         };
-
         if (expiresInDays is < 1 or > 365)
             throw new McpException("'expiresInDays' must be from 1 to 365.");
 
         return ToolErrors.RunAsync(name, item, async () =>
         {
+            // Configuration says 'consumers' for most personal accounts; the signed-in identity
+            // settles it for accounts configured with 'common' or a tenant ID.
+            var personal = accounts.KindOf(name) == "personal"
+                || (await tokens.GetStateAsync(name, cancellationToken)).IsPersonal;
+            var linkScope = requestedScope switch
+            {
+                null when personal => throw new McpException(
+                    $"Account '{name}' is a personal account, whose only link is 'anonymous': anyone who has the " +
+                    "link can open it. Pass scope 'anonymous' to create one."),
+                null => "organization",
+                "organization" when personal => throw new McpException(
+                    $"Account '{name}' is a personal account, which has no organization. Its only link is " +
+                    "'anonymous' (anyone who has the link); pass scope 'anonymous' if that is what you want."),
+                _ => requestedScope,
+            };
+
+            // An item ID can name the root as well as '/' can.
+            var target = await graph.GetJsonAsync<DriveItem>(name, $"{item.ItemUrl}?$select=id,name,root", cancellationToken);
+            if (target.Root is not null)
+                throw new McpException(NotTheDrive);
+            var address = ItemAddress.From(null, target.Id);
+
+            var before = await ExistingPermissionIdsAsync(name, address, cancellationToken);
+
+            DateTimeOffset? expires = expiresInDays is { } days ? time.GetUtcNow().AddDays(days) : null;
             var body = new Dictionary<string, object> { ["type"] = linkType, ["scope"] = linkScope };
-            if (expiresInDays is { } days)
-                body["expirationDateTime"] = time.GetUtcNow().AddDays(days).ToString("yyyy-MM-ddTHH:mm:ssZ");
+            if (expires is { } at)
+                body["expirationDateTime"] = Iso(at);
 
             var (permission, status) = await graph.SendJsonWithStatusAsync<Permission>(
-                name, HttpMethod.Post, item.Relation("createLink"), body, cancellationToken);
-            if (permission?.Link?.WebUrl is null)
-                throw new GraphException(HttpStatusCode.BadGateway, null, "OneDrive created the link but didn't return its URL.");
+                name, HttpMethod.Post, address.Relation("createLink"), body, cancellationToken);
+            if (permission?.Link?.WebUrl is null || permission.Id is null)
+                throw new GraphException(HttpStatusCode.BadGateway, null, "OneDrive created the link but didn't return it.");
+
+            // Graph hands back an existing link of the same type and scope as it is, ignoring the
+            // requested expiry. The permission ID says whether it was there before; the status code
+            // is the fallback when the item's permissions couldn't be listed.
+            var reused = before?.Contains(permission.Id) ?? status == HttpStatusCode.OK;
+            if (reused && expires is { } wanted && !SameMoment(permission.ExpirationDateTime, wanted))
+                permission = await SetExpiryAsync(name, address, permission, linkScope, linkType, wanted, cancellationToken);
 
             return JsonSerializer.Serialize(new
             {
@@ -75,15 +100,73 @@ public sealed class SharingTools(AccountResolver accounts, GraphClient graph, Ti
                 item = item.Path ?? item.ItemId,
                 link = new
                 {
-                    url = permission.Link.WebUrl,
+                    url = permission.Link!.WebUrl,
                     type = permission.Link.Type ?? linkType,
                     scope = permission.Link.Scope ?? linkScope,
                     expires = permission.ExpirationDateTime,
                 },
                 permissionId = permission.Id,
-                reusedExisting = status == HttpStatusCode.OK,
+                reusedExisting = reused,
+                note = linkScope == "anonymous"
+                    ? linkType == "edit"
+                        ? "Anyone who has this link can change or delete the item."
+                        : "Anyone who has this link can open the item."
+                    : null,
             }, ToolJson.Options);
         });
+    }
+
+    private const string NotTheDrive = "Share a folder or file, not the whole drive.";
+
+    private async Task<HashSet<string>?> ExistingPermissionIdsAsync(string account, ItemAddress item, CancellationToken cancellationToken)
+    {
+        try
+        {
+            var page = await graph.GetJsonAsync<PermissionPage>(account, $"{item.Relation("permissions")}?$select=id", cancellationToken);
+            return page.Value.Select(p => p.Id).OfType<string>().ToHashSet(StringComparer.Ordinal);
+        }
+        catch (GraphException)
+        {
+            return null;
+        }
+    }
+
+    private async Task<Permission> SetExpiryAsync(
+        string account, ItemAddress item, Permission existing, string scope, string type, DateTimeOffset wanted,
+        CancellationToken cancellationToken)
+    {
+        try
+        {
+            var updated = await graph.SendJsonAsync<Permission>(account, HttpMethod.Patch,
+                item.Relation($"permissions/{Uri.EscapeDataString(existing.Id!)}"),
+                new Dictionary<string, object> { ["expirationDateTime"] = Iso(wanted) }, cancellationToken);
+            return new Permission
+            {
+                Id = existing.Id,
+                ExpirationDateTime = updated?.ExpirationDateTime ?? wanted,
+                Link = updated?.Link?.WebUrl is null ? existing.Link : updated.Link,
+            };
+        }
+        catch (GraphException ex)
+        {
+            var current = existing.ExpirationDateTime is { } e ? $"expiring {Iso(e)}" : "with no expiry";
+            throw new McpException(
+                $"An {scope} {type} link already exists for this item, {current}, and OneDrive wouldn't change " +
+                $"its expiry ({ex.Code ?? ((int)ex.Status).ToString(CultureInfo.InvariantCulture)}: {ex.Message}). " +
+                $"That link is still active: {existing.Link?.WebUrl}", ex);
+        }
+    }
+
+    internal static string Iso(DateTimeOffset at) =>
+        at.UtcDateTime.ToString("yyyy-MM-dd'T'HH:mm:ss'Z'", CultureInfo.InvariantCulture);
+
+    /// <summary>Within an hour: OneDrive may round what it stores.</summary>
+    private static bool SameMoment(DateTimeOffset? actual, DateTimeOffset wanted) =>
+        actual is { } a && (a - wanted).Duration() <= TimeSpan.FromHours(1);
+
+    private sealed class PermissionPage
+    {
+        public List<Permission> Value { get; set; } = [];
     }
 
     private sealed class Permission

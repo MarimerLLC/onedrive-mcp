@@ -13,7 +13,16 @@ public interface ITokenSource
     Task<string> GetAccessTokenAsync(string account, CancellationToken cancellationToken);
 }
 
-public sealed record SignInState(bool SignedIn, string? Username);
+/// <param name="TenantId">
+/// The signed-in identity's home tenant. <see cref="MsaTenantId"/> means a personal Microsoft account.
+/// </param>
+public sealed record SignInState(bool SignedIn, string? Username, string? TenantId = null)
+{
+    /// <summary>The tenant every personal Microsoft account belongs to.</summary>
+    public const string MsaTenantId = "9188040d-6c67-4c5b-b112-36a304b66dad";
+
+    public bool IsPersonal => string.Equals(TenantId, MsaTenantId, StringComparison.OrdinalIgnoreCase);
+}
 
 /// <summary>The account needs an operator to run <c>onedrive-mcp signin</c>.</summary>
 public sealed class NotSignedInException(string account, Exception? inner = null)
