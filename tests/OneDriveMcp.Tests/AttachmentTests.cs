@@ -113,15 +113,54 @@ public sealed class AttachmentTests
     }
 
     [TestMethod]
-    public void A_restart_clears_files_from_the_previous_run()
+    public void A_restart_clears_only_the_stores_own_files()
     {
         var dir = Path.Combine(Path.GetTempPath(), "onedrive-mcp-tests", Guid.NewGuid().ToString("N"));
-        Directory.CreateDirectory(dir);
-        File.WriteAllBytes(Path.Combine(dir, "old.bin"), [1]);
+        var own = Path.Combine(dir, "onedrive-mcp-staging");
+        Directory.CreateDirectory(own);
+        File.WriteAllBytes(Path.Combine(own, "old.bin"), [1]);
+        File.WriteAllBytes(Path.Combine(dir, "personal.bin"), [2]);
 
         _ = new AttachmentStore(Options.Create(new AttachmentOptions { Directory = dir }), TimeProvider.System);
 
-        Assert.IsFalse(File.Exists(Path.Combine(dir, "old.bin")));
+        Assert.IsFalse(File.Exists(Path.Combine(own, "old.bin")));
+        Assert.IsTrue(File.Exists(Path.Combine(dir, "personal.bin")), "files beside the store's folder are left alone");
+    }
+
+    [TestMethod]
+    public async Task Unindexed_leftovers_are_swept_once_old()
+    {
+        var time = new ManualTime();
+        var dir = Path.Combine(Path.GetTempPath(), "onedrive-mcp-tests", Guid.NewGuid().ToString("N"));
+        var store = new AttachmentStore(Options.Create(new AttachmentOptions { Directory = dir }), time);
+        var (entry, _) = await store.StageAsync("a.txt", null, new MemoryStream([1]), CancellationToken.None);
+        var leftover = Path.Combine(Path.GetDirectoryName(entry!.FilePath)!, "leftover.bin");
+        File.WriteAllBytes(leftover, [1]);
+        File.SetLastWriteTimeUtc(leftover, time.Now.UtcDateTime);
+
+        store.RemoveExpired();
+        Assert.IsTrue(File.Exists(leftover), "not old yet");
+
+        time.Now += TimeSpan.FromMinutes(31);
+        store.RemoveExpired();
+        Assert.IsFalse(File.Exists(leftover));
+    }
+
+    [TestMethod]
+    public async Task A_quoted_filename_loses_its_quotes()
+    {
+        await using var factory = new TestServerFactory();
+        var client = Client(factory);
+        var body = new ByteArrayContent(Encoding.ASCII.GetBytes(
+            "--XYZ\r\nContent-Disposition: form-data; name=\"file\"; filename=\"a b.pdf\"\r\n" +
+            "Content-Type: application/pdf\r\n\r\n%PDF\r\n--XYZ--\r\n"));
+        body.Headers.ContentType = MediaTypeHeaderValue.Parse("multipart/form-data; boundary=XYZ");
+
+        var response = await client.PostAsync("/attachments", body);
+
+        var staged = await response.Content.ReadFromJsonAsync<AttachmentEndpoints.UploadResponse>();
+        Assert.AreEqual("a b.pdf", staged!.Name);
+        Assert.AreEqual(4, staged.Size);
     }
 
     [TestMethod]

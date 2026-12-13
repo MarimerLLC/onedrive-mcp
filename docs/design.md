@@ -159,8 +159,11 @@ from Adjutant's, so a problem with one doesn't spread to the other:
   cluster.
 - **Graph access**: a typed `HttpClient` against `https://graph.microsoft.com/v1.0` with
   `System.Text.Json`, not the Microsoft Graph SDK. About a dozen endpoints are used, and plain HTTP
-  makes streaming uploads and downloads simple and keeps the image small. Throttling (`429`/`503`)
-  honors `Retry-After`, with a bounded number of retries.
+  makes streaming uploads and downloads simple and keeps the image small. Throttling (`429`, or
+  `503` with `Retry-After`) is retried for any request, honoring `Retry-After` up to 30 seconds. A
+  bare `503` or `504` is retried only for reads, because it can arrive after a create or copy has
+  already happened. A failed upload-session chunk is retried from wherever the session says it
+  is, so a chunk that landed despite an error isn't sent twice.
 - **Errors**: Graph failures become `isError: true` results with an actionable message (not
   found, name conflict, not signed in, quota exceeded, throttled). A success body never carries
   an error. RockBot already has to compensate for servers that do that.

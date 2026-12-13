@@ -96,7 +96,14 @@ public sealed class GraphClient(
         var client = httpClientFactory.CreateClient(MonitorClientName);
         using var response = await client.GetAsync(monitor, cancellationToken);
         if ((int)response.StatusCode is >= 300 and < 400 && response.Headers.Location is { } done)
-            return new AsyncOperationStatus { Status = "completed", ResourceId = Uri.UnescapeDataString(done.Segments[^1]) };
+        {
+            var target = done.IsAbsoluteUri ? done : new Uri(monitor, done);
+            return new AsyncOperationStatus
+            {
+                Status = "completed",
+                ResourceId = Uri.UnescapeDataString(target.Segments[^1].TrimEnd('/')),
+            };
+        }
         if (!response.IsSuccessStatusCode)
             throw await ToExceptionAsync(response, null, cancellationToken);
         return await response.Content.ReadFromJsonAsync<AsyncOperationStatus>(Json, cancellationToken)
@@ -133,31 +140,60 @@ public sealed class GraphClient(
             || uploadUrl.Scheme != Uri.UriSchemeHttps)
             throw new GraphException(System.Net.HttpStatusCode.BadGateway, null, "Graph returned no usable upload session URL.");
 
+        if (!content.CanSeek)
+            throw new ArgumentException("Upload sessions need a seekable stream, to resume after a failed chunk.", nameof(content));
+
         var client = httpClientFactory.CreateClient(ContentClientName);
         try
         {
             var buffer = new byte[_upload.ChunkBytes];
             long offset = 0;
-            while (offset < length)
+            var attempt = 0;
+            while (true)
             {
+                content.Position = offset;
                 var count = (int)Math.Min(buffer.Length, length - offset);
                 await content.ReadExactlyAsync(buffer.AsMemory(0, count), cancellationToken);
-                using var response = await PutChunkAsync(client, uploadUrl, buffer, count, offset, length, cancellationToken);
-                offset += count;
+                var chunk = new ByteArrayContent(buffer, 0, count);
+                chunk.Headers.ContentRange = new ContentRangeHeaderValue(offset, offset + count - 1, length);
+
+                using var response = await client.PutAsync(uploadUrl, chunk, cancellationToken);
                 if (response.StatusCode is HttpStatusCode.OK or HttpStatusCode.Created)
                     return await ReadJsonOrDefaultAsync<DriveItem>(response, cancellationToken)
                         ?? throw new GraphException(response.StatusCode, null, "Graph returned no item for the upload.");
+                if (response.StatusCode == HttpStatusCode.Accepted)
+                {
+                    offset += count;
+                    attempt = 0;
+                    if (offset >= length)
+                        throw new GraphException(HttpStatusCode.BadGateway, null, "The upload session ended without creating the file.");
+                    continue;
+                }
+
+                var retryAfter = RetryAfterOf(response);
+                var transient = response.StatusCode == HttpStatusCode.TooManyRequests || (int)response.StatusCode >= 500;
+                var delay = retryAfter ?? TimeSpan.FromSeconds(Math.Pow(2, attempt));
+                if (!transient || attempt >= _retry.MaxRetries || delay > _retry.MaxDelay)
+                    throw await ToExceptionAsync(response, retryAfter, cancellationToken);
+
+                attempt++;
+                await _retry.Delay(delay < TimeSpan.Zero ? TimeSpan.Zero : delay, cancellationToken);
+
+                // The failed chunk may have landed anyway (a lost response); go on from wherever the
+                // session says it is, so the retry doesn't overlap what it already has.
+                offset = await NextExpectedOffsetAsync(client, uploadUrl, cancellationToken) ?? offset;
             }
-            throw new GraphException(HttpStatusCode.BadGateway, null, "The upload session ended without creating the file.");
         }
         catch
         {
-            // Abandon the session so OneDrive frees the partial upload.
+            // Abandon the session so OneDrive frees the partial upload. Best effort and brief: the
+            // original failure is what the caller needs to see.
+            using var cancel = new CancellationTokenSource(TimeSpan.FromSeconds(10));
             try
             {
-                using var cancel = await client.DeleteAsync(uploadUrl, CancellationToken.None);
+                using var deleted = await client.DeleteAsync(uploadUrl, cancel.Token);
             }
-            catch (HttpRequestException)
+            catch (Exception)
             {
                 // It expires on its own.
             }
@@ -165,29 +201,40 @@ public sealed class GraphClient(
         }
     }
 
-    private async Task<HttpResponseMessage> PutChunkAsync(
-        HttpClient client, Uri uploadUrl, byte[] buffer, int count, long offset, long length, CancellationToken cancellationToken)
+    /// <summary>Where an upload session expects the next byte, or null if it can't say.</summary>
+    private static async Task<long?> NextExpectedOffsetAsync(HttpClient client, Uri uploadUrl, CancellationToken cancellationToken)
     {
-        for (var attempt = 0; ; attempt++)
+        try
         {
-            var chunk = new ByteArrayContent(buffer, 0, count);
-            chunk.Headers.ContentRange = new ContentRangeHeaderValue(offset, offset + count - 1, length);
-            var response = await client.PutAsync(uploadUrl, chunk, cancellationToken);
-            if (response.IsSuccessStatusCode)
-                return response;
-
-            using (response)
-            {
-                var transient = (int)response.StatusCode >= 500 || response.StatusCode == HttpStatusCode.TooManyRequests;
-                if (transient && attempt < _retry.MaxRetries)
-                {
-                    await _retry.Delay(response.Headers.RetryAfter?.Delta ?? TimeSpan.FromSeconds(Math.Pow(2, attempt)), cancellationToken);
-                    continue;
-                }
-                throw await ToExceptionAsync(response, null, cancellationToken);
-            }
+            using var response = await client.GetAsync(uploadUrl, cancellationToken);
+            if (!response.IsSuccessStatusCode)
+                return null;
+            var status = await response.Content.ReadFromJsonAsync<UploadSession>(Json, cancellationToken);
+            var first = status?.NextExpectedRanges?.FirstOrDefault();
+            var dash = first?.IndexOf('-') ?? -1;
+            return dash > 0 && long.TryParse(first![..dash], out var start) ? start : null;
+        }
+        catch (Exception ex) when (ex is HttpRequestException or JsonException
+            || (ex is TaskCanceledException && !cancellationToken.IsCancellationRequested))
+        {
+            return null;
         }
     }
+
+    private static TimeSpan? RetryAfterOf(HttpResponseMessage response) =>
+        response.Headers.RetryAfter?.Delta
+        ?? (response.Headers.RetryAfter?.Date is { } date ? date - DateTimeOffset.UtcNow : null);
+
+    /// <summary>
+    /// 429, or 503 with Retry-After, means Graph throttled the request without doing it, so any
+    /// request can be repeated. A bare 503 or 504 may arrive after the work was done, so only reads
+    /// are repeated then: retrying a create or copy could duplicate it or turn success into a conflict.
+    /// </summary>
+    private static bool IsRetryable(HttpMethod method, HttpResponseMessage response) =>
+        response.StatusCode == HttpStatusCode.TooManyRequests
+        || (response.StatusCode == HttpStatusCode.ServiceUnavailable && response.Headers.RetryAfter is not null)
+        || (response.StatusCode is HttpStatusCode.ServiceUnavailable or HttpStatusCode.GatewayTimeout
+            && (method == HttpMethod.Get || method == HttpMethod.Head));
 
     private static async Task<T?> ReadJsonOrDefaultAsync<T>(HttpResponseMessage response, CancellationToken cancellationToken)
     {
@@ -252,7 +299,7 @@ public sealed class GraphClient(
     }
 
     /// <summary>
-    /// Sends with the account's token, retrying throttling (429, 503, 504). Returns success and
+    /// Sends with the account's token, retrying throttling (see <see cref="IsRetryable"/>). Returns success and
     /// redirect responses; throws <see cref="GraphException"/> for the rest.
     /// </summary>
     internal async Task<HttpResponseMessage> SendAsync(
@@ -270,12 +317,8 @@ public sealed class GraphClient(
 
             using (response)
             {
-                var retryAfter = response.Headers.RetryAfter?.Delta
-                    ?? (response.Headers.RetryAfter?.Date is { } date ? date - DateTimeOffset.UtcNow : null);
-                var throttled = response.StatusCode is HttpStatusCode.TooManyRequests
-                    or HttpStatusCode.ServiceUnavailable or HttpStatusCode.GatewayTimeout;
-
-                if (throttled && attempt < _retry.MaxRetries)
+                var retryAfter = RetryAfterOf(response);
+                if (IsRetryable(request.Method, response) && attempt < _retry.MaxRetries)
                 {
                     var delay = retryAfter ?? TimeSpan.FromSeconds(Math.Pow(2, attempt));
                     if (delay <= _retry.MaxDelay)
@@ -316,6 +359,7 @@ public sealed class GraphClient(
 public sealed class UploadSession
 {
     public string? UploadUrl { get; set; }
+    public List<string>? NextExpectedRanges { get; set; }
 }
 
 /// <summary>An async operation's monitor response.</summary>

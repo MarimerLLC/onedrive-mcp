@@ -10,7 +10,10 @@ public sealed class AttachmentOptions
 {
     public const string SectionName = "Attachments";
 
-    /// <summary>Where staged files are written. Only this server uses it; the container mounts an emptyDir.</summary>
+    /// <summary>
+    /// Where staged files are written, in a subfolder the store owns. Only this server uses it; the
+    /// container mounts an emptyDir.
+    /// </summary>
     public string? Directory { get; set; }
 
     public TimeSpan TimeToLive { get; set; } = TimeSpan.FromMinutes(30);
@@ -19,10 +22,11 @@ public sealed class AttachmentOptions
 
     public long MaxTotalBytes { get; set; } = 1024L * 1024 * 1024;
 
+    /// <summary>The store's own subfolder, so clearing it can't touch anything else in <see cref="Directory"/>.</summary>
     public string ResolveDirectory() =>
-        string.IsNullOrWhiteSpace(Directory)
-            ? Path.Combine(Path.GetTempPath(), "onedrive-mcp-attachments")
-            : Directory;
+        Path.Combine(
+            string.IsNullOrWhiteSpace(Directory) ? Path.GetTempPath() : Directory,
+            "onedrive-mcp-staging");
 }
 
 public sealed record StagedAttachment(string Id, string Name, string? ContentType, long Size, DateTimeOffset ExpiresAt, string FilePath);
@@ -143,6 +147,16 @@ public sealed class AttachmentStore
         foreach (var (id, entry) in _entries)
             if (entry.ExpiresAt <= now && Remove(id))
                 removed++;
+
+        // Files whose delete failed earlier (still open on Windows) are no longer indexed; retry them
+        // once they are older than the time-to-live. A file still being staged keeps getting written,
+        // so it never looks that old.
+        foreach (var file in System.IO.Directory.EnumerateFiles(_directory, "*.bin"))
+        {
+            if (!_entries.ContainsKey(Path.GetFileNameWithoutExtension(file))
+                && File.GetLastWriteTimeUtc(file) + _options.TimeToLive <= now.UtcDateTime)
+                TryDeleteFile(file);
+        }
         return removed;
     }
 

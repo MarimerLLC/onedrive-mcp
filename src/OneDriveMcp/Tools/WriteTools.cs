@@ -64,6 +64,9 @@ public sealed class WriteTools(
 
         // Check every item before uploading any, so a bad item doesn't leave a partial upload.
         var plan = files.Select((file, i) => Plan(file, i)).ToList();
+        var reused = plan.Where(p => p.StagedId is not null).GroupBy(p => p.StagedId).FirstOrDefault(g => g.Count() > 1);
+        if (reused is not null)
+            throw new McpException($"attachmentId '{reused.Key}' appears more than once; each staged file can be uploaded once.");
 
         var uploaded = new List<ItemSummary>();
         foreach (var (fileName, open, staged) in plan)
@@ -75,7 +78,7 @@ public sealed class WriteTools(
                     await using var stream = open();
                     return await graph.UploadAsync(
                         name, destination.ChildUrl(fileName), stream, stream.Length, conflict, cancellationToken);
-                });
+                }, conflictAt: destination);
                 uploaded.Add(ItemSummary.From(item));
                 if (staged is not null)
                     attachments.Remove(staged);
@@ -155,7 +158,7 @@ public sealed class WriteTools(
             using var stream = new MemoryStream(bytes, writable: false);
             var item = await graph.UploadAsync(name, parent.ChildUrl(fileName), stream, bytes.LongLength, conflict, cancellationToken);
             return JsonSerializer.Serialize(new { account = name, written = ItemSummary.From(item) }, ToolJson.Options);
-        });
+        }, conflictAt: parent);
     }
 
     [McpServerTool(Name = "create_folder", Title = "Create a OneDrive folder",
@@ -184,16 +187,28 @@ public sealed class WriteTools(
                 folder = await TryGetAsync(name, next, cancellationToken);
                 if (folder is null)
                 {
-                    folder = await graph.SendJsonAsync<DriveItem>(name, HttpMethod.Post, current.Relation("children"),
-                        new Dictionary<string, object>
-                        {
-                            ["name"] = segment,
-                            ["folder"] = new Dictionary<string, object>(),
-                            ["@microsoft.graph.conflictBehavior"] = "fail",
-                        }, cancellationToken);
-                    created.Add(next.Path!);
+                    try
+                    {
+                        folder = await graph.SendJsonAsync<DriveItem>(name, HttpMethod.Post, current.Relation("children"),
+                            new Dictionary<string, object>
+                            {
+                                ["name"] = segment,
+                                ["folder"] = new Dictionary<string, object>(),
+                                ["@microsoft.graph.conflictBehavior"] = "fail",
+                            }, cancellationToken)
+                            ?? throw new GraphException(System.Net.HttpStatusCode.BadGateway, null, "Graph returned no folder.");
+                        created.Add(next.Path!);
+                    }
+                    catch (GraphException ex) when (ex.Status == System.Net.HttpStatusCode.Conflict)
+                    {
+                        // Created by someone else since the check; use whatever is there now.
+                        folder = await TryGetAsync(name, next, cancellationToken);
+                        if (folder is null)
+                            throw;
+                    }
                 }
-                else if (!folder.IsFolder)
+
+                if (!folder.IsFolder)
                 {
                     throw new McpException($"'{next.Path}' already exists and is a {folder.Kind}, not a folder.");
                 }
@@ -251,7 +266,7 @@ public sealed class WriteTools(
             var moved = await graph.SendJsonAsync<DriveItem>(name, HttpMethod.Patch,
                 $"{item.ItemUrl}?@microsoft.graph.conflictBehavior={conflict}", patch, cancellationToken);
             return JsonSerializer.Serialize(new { account = name, moved = ItemSummary.From(moved!) }, ToolJson.Options);
-        });
+        }, conflictAt: destination ?? ParentOf(item));
     }
 
     [McpServerTool(Name = "copy_item", Title = "Copy a OneDrive item",
@@ -302,10 +317,14 @@ public sealed class WriteTools(
             while (true)
             {
                 var status = await graph.GetOperationStatusAsync(monitor, cancellationToken);
-                if (string.Equals(status.Status, "completed", StringComparison.OrdinalIgnoreCase) && status.ResourceId is { } id)
+                if (string.Equals(status.Status, "completed", StringComparison.OrdinalIgnoreCase))
                 {
+                    // Without the new item's ID, find the copy by name in its folder.
+                    var copyUrl = status.ResourceId is { } id
+                        ? ItemAddress.From(null, id).ItemUrl
+                        : ItemAddress.From(null, parentId).ChildUrl(finalName ?? source.Name ?? "");
                     var copy = await graph.GetJsonAsync<DriveItem>(
-                        name, $"{ItemAddress.From(null, id).ItemUrl}?$select={DriveTools.ListSelect}", cancellationToken);
+                        name, $"{copyUrl}?$select={DriveTools.ListSelect}", cancellationToken);
                     return JsonSerializer.Serialize(new { account = name, copied = ItemSummary.From(copy) }, ToolJson.Options);
                 }
                 if (string.Equals(status.Status, "failed", StringComparison.OrdinalIgnoreCase))
@@ -323,7 +342,7 @@ public sealed class WriteTools(
                 }
                 await _retry.Delay(TimeSpan.FromSeconds(1), cancellationToken);
             }
-        });
+        }, conflictAt: hasDestination ? ItemAddress.From(destinationFolder, destinationFolderId) : ParentOf(item));
     }
 
     [McpServerTool(Name = "delete_item", Title = "Delete a OneDrive item",
@@ -377,6 +396,10 @@ public sealed class WriteTools(
             throw new McpException($"The destination {folder.Display} is a {found.Kind}, not a folder.");
         return found;
     }
+
+    /// <summary>The folder a path-addressed item is in; null for an item ID, whose folder isn't known.</summary>
+    private static ItemAddress? ParentOf(ItemAddress item) =>
+        item.Path is { } path && path != "/" ? item.SplitParent().Parent : null;
 
     private static string ValidateConflict(string? conflictBehavior) =>
         conflictBehavior?.Trim().ToLowerInvariant() switch

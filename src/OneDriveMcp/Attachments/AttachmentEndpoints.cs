@@ -55,7 +55,10 @@ public static class AttachmentEndpoints
                     statusCode: StatusCodes.Status400BadRequest);
             }
 
-            var name = disposition.FileNameStar.Value ?? disposition.FileName.Value;
+            // filename* is already decoded; plain filename usually arrives quoted ("a b.pdf").
+            var name = disposition.FileNameStar.HasValue && disposition.FileNameStar.Length > 0
+                ? disposition.FileNameStar.Value
+                : HeaderUtilities.RemoveQuotes(disposition.FileName).Value;
             var (entry, failure) = await store.StageAsync(name, section.ContentType, section.Body, cancellationToken);
             switch (failure)
             {
