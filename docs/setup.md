@@ -118,3 +118,28 @@ Downloads need no configuration: RockBot and mini-RockBot both save the embedded
 | `Attachments:TimeToLive` | 30 minutes | |
 | `Attachments:MaxFileBytes` | 256 MiB | |
 | `Attachments:MaxTotalBytes` | 1 GiB | |
+
+## 5. Deploy (lhotkalake)
+
+The manifests are in `k8s/`; `k8s/deployment.yaml` lists the steps. Images are built and pushed
+by hand at release:
+
+```bash
+docker buildx build --platform linux/amd64 -t rockylhotka/marimer-onedrive-mcp:<version> --push .
+```
+
+Never push a `latest` tag. A release bumps `VersionPrefix` in `Directory.Build.props` and the image
+tag in `k8s/deployment.yaml` in one PR. After merging, build from clean `main`, push, run
+`kubectl diff -f k8s/deployment.yaml` (expect only the image line), then `kubectl apply`.
+
+The API key lives only in the `onedrive-mcp-secrets` secret (`api-key`). The mcp-aggregator reads
+the same key from its `mcp-aggregator-ai` secret as `ONEDRIVE_MCP_KEY`, and its registration sends
+`Authorization: Bearer ${ONEDRIVE_MCP_KEY}`.
+
+## 6. The mcp-aggregator registration
+
+The aggregator registers this server as `onedrive`, at
+`http://onedrive-mcp.onedrive-mcp.svc.cluster.local:8080/mcp`. Its skill document is
+[`SKILL.md`](../SKILL.md): when the tools change, update the file in the same PR and publish it
+with the aggregator's `update_skill`.
+
