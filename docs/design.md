@@ -53,16 +53,20 @@ name, size and OneDrive path.
 - **mini-RockBot**: `McpResults` returns binary blocks to the client as data to save, and
   `rb mcp call` writes them into the workspace under `inbox/`.
 
-The resource URI is `onedrive://{account}/{driveItemId}`, which is stable across renames.
+The resource URI is `onedrive://{account}/items/{driveItemId}/{name}`. The item ID is stable
+across renames, and the name at the end lets a host keep the original file name. RockBot's capture
+names saved files by tool and MIME type today, so the text block carries the name too.
 
 Embedded content goes through JSON-RPC as base64, so it has a size cap (`Download:InlineMaxBytes`,
 default 25 MiB). A larger file returns a tool error that gives its size and the cap. Larger
 downloads use the stash protocol in phase 6.
 
 Text files the model should read rather than save use a separate tool, `read_text_file`. It
-returns `TextResourceContents` for text MIME types up to `Download:TextMaxBytes` (default
-256 KiB). Keeping "read it" and "save it" as two tools is clearer for the model than one tool
-with a mode.
+returns the file's text as a plain text block, for files up to `Download:TextMaxBytes` (default
+256 KiB) that decode as UTF-8 or UTF-16 with a BOM. A text block rather than an embedded text
+resource, because both bridges pass plain text straight to the model. Known binary types (Office,
+PDF, images, archives) are refused before downloading. Keeping "read it" and "save it" as two
+tools is clearer for the model than one tool with a mode.
 
 ### Uploads: inline base64 or a staged attachment
 
