@@ -127,8 +127,9 @@ Accounts are configured, not discovered:
   configured, it may be left out. `list_accounts` returns the names, tenant type and sign-in
   state.
 
-**App registration.** A new registration in the Marimer tenant, separate from Adjutant's, so a
-problem with one doesn't spread to the other:
+**App registration.** "OneDrive MCP" (`ecbe9047-2912-484a-912f-eae546352580`) in the
+`rockylhotka.onmicrosoft.com` directory, where Adjutant's registrations also live. It is separate
+from Adjutant's, so a problem with one doesn't spread to the other:
 
 - supported accounts: any organizational directory and personal Microsoft accounts;
 - public client flows enabled (device code), with no secret;
@@ -256,7 +257,10 @@ check against the personal account is done before each release.
 
 Settled in review of PR #1 (2026-12-12):
 
-1. **App registration home**: the Marimer tenant.
+1. **App registration home**: first decided as the Marimer tenant, then changed to the
+   `rockylhotka.onmicrosoft.com` directory, beside Adjutant's two registrations. That keeps it
+   independent of the Marimer tenant's future. Created 2026-12-12 as "OneDrive MCP",
+   `ecbe9047-2912-484a-912f-eae546352580`.
 2. **Inline download cap**: 25 MiB for now. Larger files are wanted, so phase 6 (stash
    downloads) is planned work, not optional.
 3. **Accounts**: `personal` and `marimer`. Adding one later is a configuration change plus a
