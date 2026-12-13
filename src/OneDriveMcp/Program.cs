@@ -3,6 +3,7 @@ using Microsoft.AspNetCore.Authentication;
 using Microsoft.Extensions.Options;
 using OneDriveMcp;
 using OneDriveMcp.Accounts;
+using OneDriveMcp.Attachments;
 using OneDriveMcp.Security;
 using OneDriveMcp.Tools;
 
@@ -10,6 +11,9 @@ if (args.Length > 0 && SignInCommand.Verbs.Contains(args[0], StringComparer.Ordi
     return await SignInCommand.RunAsync(args);
 
 var builder = WebApplication.CreateBuilder(args);
+
+// A 25 MiB base64Content is about 34 MB of JSON. /attachments raises its own limit per request.
+builder.WebHost.ConfigureKestrel(kestrel => kestrel.Limits.MaxRequestBodySize = 64L * 1024 * 1024);
 
 builder.Services.AddOneDriveAccounts(builder.Configuration);
 builder.Services.AddOneDriveGraph(builder.Configuration);
@@ -40,7 +44,8 @@ builder.Services.AddMcpServer(options =>
     .WithHttpTransport()
     .WithTools<AccountTools>()
     .WithTools<DriveTools>()
-    .WithTools<FileTools>();
+    .WithTools<FileTools>()
+    .WithTools<WriteTools>();
 
 builder.Services.AddHealthChecks();
 
@@ -52,8 +57,13 @@ app.UseAuthorization();
 app.MapHealthChecks("/healthz");
 
 var mcp = app.MapMcp("/mcp");
+var attachments = app.MapAttachmentEndpoints();
 if (app.Services.GetRequiredService<IOptions<McpOptions>>().Value.RequireApiKey)
+{
+    // A client that can call tools can stage files for them, and nobody else can.
     mcp.RequireAuthorization(ApiKeyHandler.PolicyName);
+    attachments.RequireAuthorization(ApiKeyHandler.PolicyName);
+}
 
 await app.RunAsync();
 return 0;

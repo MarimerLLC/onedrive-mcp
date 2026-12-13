@@ -45,6 +45,13 @@ internal static class ToolErrors
             HttpStatusCode.TooManyRequests or HttpStatusCode.ServiceUnavailable or HttpStatusCode.GatewayTimeout =>
                 $"OneDrive is throttling account '{account}'." +
                 (ex.RetryAfter is { } wait ? $" Try again in {Math.Ceiling(wait.TotalSeconds)} seconds." : " Try again shortly."),
+            HttpStatusCode.Conflict =>
+                $"An item with that name already exists at {what} in account '{account}'. " +
+                "Pass conflictBehavior 'replace' to overwrite it or 'rename' to keep both.",
+            HttpStatusCode.InsufficientStorage =>
+                $"Account '{account}''s OneDrive is out of space ({ex.Code ?? "quotaLimitReached"}).",
+            HttpStatusCode.RequestEntityTooLarge =>
+                $"OneDrive refused the file as too large ({ex.Code ?? "tooLarge"}): {ex.Message}",
             HttpStatusCode.BadRequest =>
                 $"OneDrive refused the request for {what} ({ex.Code ?? "invalidRequest"}): {ex.Message}",
             _ =>

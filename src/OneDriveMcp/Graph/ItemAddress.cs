@@ -84,5 +84,40 @@ public sealed class ItemAddress
         ? $"{ItemUrl}/{name}"
         : $"me/drive/root:{EncodedPath}:/{name}";
 
+    /// <summary>
+    /// A child of this folder by name, as a <c>…:/name:</c> address that relations such as
+    /// <c>/content</c> can follow. The child need not exist yet.
+    /// </summary>
+    public string ChildUrl(string name)
+    {
+        var encoded = Uri.EscapeDataString(ValidateName(name));
+        return ItemId is not null
+            ? $"me/drive/items/{Uri.EscapeDataString(ItemId)}:/{encoded}:"
+            : Path == "/"
+                ? $"me/drive/root:/{encoded}:"
+                : $"me/drive/root:{EncodedPath}/{encoded}:";
+    }
+
+    /// <summary>For a path address: the parent folder and the last segment.</summary>
+    /// <exception cref="McpException">Addressed by ID, or the root.</exception>
+    public (ItemAddress Parent, string Name) SplitParent()
+    {
+        if (Path is null || Path == "/")
+            throw new McpException("Give the full OneDrive path of the file, including its name, for example '/Notes/todo.md'.");
+        var cut = Path.LastIndexOf('/');
+        return (cut == 0 ? Root : new ItemAddress(Path[..cut], null), Path[(cut + 1)..]);
+    }
+
+    /// <summary>A single item name: no separators, no characters OneDrive forbids, not . or ..</summary>
+    public static string ValidateName(string? name)
+    {
+        var trimmed = name?.Trim();
+        if (string.IsNullOrEmpty(trimmed))
+            throw new McpException("A file or folder name is required.");
+        if (trimmed is "." or ".." || trimmed.IndexOfAny(['/', '\\']) >= 0 || trimmed.IndexOfAny(InvalidNameChars) >= 0)
+            throw new McpException($"'{name}' is not a valid OneDrive name. Names can't contain / \\ \" * : < > ? | or be . or ..");
+        return trimmed;
+    }
+
     private string EncodedPath => string.Join('/', Path!.Split('/').Select(Uri.EscapeDataString));
 }

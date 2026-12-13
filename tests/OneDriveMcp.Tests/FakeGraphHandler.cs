@@ -8,7 +8,7 @@ internal sealed class FakeGraphHandler : HttpMessageHandler
 {
     private readonly List<(Func<HttpRequestMessage, bool> Match, Func<HttpRequestMessage, HttpResponseMessage> Respond)> _routes = [];
 
-    public List<(string Method, string Url, string? Authorization)> Requests { get; } = [];
+    public List<RecordedRequest> Requests { get; } = [];
 
     /// <summary>Routes on a fragment of the decoded URL; the first matching route answers.</summary>
     public FakeGraphHandler On(string urlSuffix, Func<HttpRequestMessage, HttpResponseMessage> respond)
@@ -26,13 +26,34 @@ internal sealed class FakeGraphHandler : HttpMessageHandler
     public static HttpResponseMessage NotFound() =>
         Json("""{"error":{"code":"itemNotFound","message":"The resource could not be found."}}""", HttpStatusCode.NotFound);
 
-    protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
+    /// <summary>Only routes whose method matches.</summary>
+    public FakeGraphHandler On(HttpMethod method, string urlSuffix, Func<HttpRequestMessage, HttpResponseMessage> respond)
     {
-        Requests.Add((request.Method.Method, Uri.UnescapeDataString(request.RequestUri!.ToString()),
-            request.Headers.Authorization?.ToString()));
+        _routes.Add((r => r.Method == method
+            && Uri.UnescapeDataString(r.RequestUri!.ToString()).Contains(urlSuffix, StringComparison.Ordinal), respond));
+        return this;
+    }
+
+    protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
+    {
+        var body = request.Content is null ? null : await request.Content.ReadAsByteArrayAsync(cancellationToken);
+        lock (Requests)
+        {
+            Requests.Add(new RecordedRequest(
+                request.Method.Method,
+                Uri.UnescapeDataString(request.RequestUri!.ToString()),
+                request.Headers.Authorization?.ToString(),
+                request.Content?.Headers.ContentRange?.ToString(),
+                body));
+        }
         foreach (var (match, respond) in _routes)
             if (match(request))
-                return Task.FromResult(respond(request));
-        return Task.FromResult(NotFound());
+                return respond(request);
+        return NotFound();
     }
+}
+
+internal sealed record RecordedRequest(string Method, string Url, string? Authorization, string? ContentRange, byte[]? Body)
+{
+    public string BodyText => Body is null ? "" : Encoding.UTF8.GetString(Body);
 }

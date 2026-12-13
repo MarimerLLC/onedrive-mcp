@@ -14,8 +14,26 @@ public sealed class GraphRetryOptions
     /// <summary>Longest wait honored from a <c>Retry-After</c> header; longer ones fail instead.</summary>
     public TimeSpan MaxDelay { get; set; } = TimeSpan.FromSeconds(30);
 
+    /// <summary>How long an async operation (copy) is waited for before reporting it still running.</summary>
+    public TimeSpan OperationWait { get; set; } = TimeSpan.FromSeconds(30);
+
     /// <summary>Replaced in tests.</summary>
     public Func<TimeSpan, CancellationToken, Task> Delay { get; set; } = Task.Delay;
+}
+
+/// <summary>The <c>Upload</c> configuration section.</summary>
+public sealed class UploadOptions
+{
+    public const string SectionName = "Upload";
+
+    /// <summary>Largest decoded <c>base64Content</c> accepted inline in a tool call.</summary>
+    public long InlineMaxBytes { get; set; } = 25L * 1024 * 1024;
+
+    /// <summary>Files up to this size go up in one PUT; larger ones use an upload session.</summary>
+    public long SimpleUploadMaxBytes { get; set; } = 4L * 1024 * 1024;
+
+    /// <summary>Upload session chunk size. Graph requires a multiple of 320 KiB.</summary>
+    public int ChunkBytes { get; set; } = 10 * 1024 * 1024;
 }
 
 /// <summary>
@@ -27,16 +45,156 @@ public sealed class GraphClient(
     IHttpClientFactory httpClientFactory,
     ITokenSource tokens,
     IOptions<GraphRetryOptions> retryOptions,
+    IOptions<UploadOptions> uploadOptions,
     ILogger<GraphClient> logger)
 {
     public const string BaseUrl = "https://graph.microsoft.com/v1.0/";
 
-    /// <summary>Named client for pre-authenticated download URLs. Never carries a Graph token.</summary>
+    /// <summary>Named client for pre-authenticated download and upload URLs. Never carries a Graph token.</summary>
     public const string ContentClientName = "OneDriveContent";
+
+    /// <summary>Named client for copy monitor URLs: no Graph token, and redirects are not followed.</summary>
+    public const string MonitorClientName = "OneDriveMonitor";
 
     private static readonly JsonSerializerOptions Json = new(JsonSerializerDefaults.Web);
 
     private readonly GraphRetryOptions _retry = retryOptions.Value;
+    private readonly UploadOptions _upload = uploadOptions.Value;
+
+    /// <summary>
+    /// Sends a request with an optional JSON body and reads a JSON response; default for an empty
+    /// response (204).
+    /// </summary>
+    public async Task<T?> SendJsonAsync<T>(
+        string account, HttpMethod method, string relativeUrl, object? body, CancellationToken cancellationToken)
+    {
+        using var response = await SendAsync(account, () => new HttpRequestMessage(method, relativeUrl)
+        {
+            Content = body is null ? null : JsonContent.Create(body, options: Json),
+        }, cancellationToken);
+        return await ReadJsonOrDefaultAsync<T>(response, cancellationToken);
+    }
+
+    /// <summary>Starts an async Graph operation (copy) and returns its monitor URL.</summary>
+    public async Task<Uri> StartAsyncOperationAsync(
+        string account, string relativeUrl, object body, CancellationToken cancellationToken)
+    {
+        using var response = await SendAsync(account, () => new HttpRequestMessage(HttpMethod.Post, relativeUrl)
+        {
+            Content = JsonContent.Create(body, options: Json),
+        }, cancellationToken);
+        return response.Headers.Location
+            ?? throw new GraphException(response.StatusCode, null, "Graph accepted the operation but gave no monitor URL.");
+    }
+
+    /// <summary>
+    /// Reads an async operation's monitor. The URL is pre-authenticated, so no token is sent. A
+    /// redirect means it finished; the new item's ID is the last segment of the target.
+    /// </summary>
+    public async Task<AsyncOperationStatus> GetOperationStatusAsync(Uri monitor, CancellationToken cancellationToken)
+    {
+        var client = httpClientFactory.CreateClient(MonitorClientName);
+        using var response = await client.GetAsync(monitor, cancellationToken);
+        if ((int)response.StatusCode is >= 300 and < 400 && response.Headers.Location is { } done)
+            return new AsyncOperationStatus { Status = "completed", ResourceId = Uri.UnescapeDataString(done.Segments[^1]) };
+        if (!response.IsSuccessStatusCode)
+            throw await ToExceptionAsync(response, null, cancellationToken);
+        return await response.Content.ReadFromJsonAsync<AsyncOperationStatus>(Json, cancellationToken)
+            ?? new AsyncOperationStatus { Status = "inProgress" };
+    }
+
+    /// <summary>
+    /// Uploads <paramref name="length"/> bytes from <paramref name="content"/> to
+    /// <paramref name="childUrl"/> (a <c>…:/name:</c> address): one PUT for small files, an upload
+    /// session for larger ones. Session chunks go to a pre-authenticated URL without the token.
+    /// </summary>
+    public async Task<DriveItem> UploadAsync(
+        string account, string childUrl, Stream content, long length, string conflictBehavior, CancellationToken cancellationToken)
+    {
+        if (length <= _upload.SimpleUploadMaxBytes)
+        {
+            var bytes = new byte[length];
+            await content.ReadExactlyAsync(bytes, cancellationToken);
+            using var response = await SendAsync(account, () => new HttpRequestMessage(
+                HttpMethod.Put, $"{childUrl}/content?@microsoft.graph.conflictBehavior={conflictBehavior}")
+            {
+                Content = new ByteArrayContent(bytes),
+            }, cancellationToken);
+            return await ReadJsonOrDefaultAsync<DriveItem>(response, cancellationToken)
+                ?? throw new GraphException(response.StatusCode, null, "Graph returned no item for the upload.");
+        }
+
+        var session = await SendJsonAsync<UploadSession>(account, HttpMethod.Post, $"{childUrl}/createUploadSession",
+            new Dictionary<string, object>
+            {
+                ["item"] = new Dictionary<string, object> { ["@microsoft.graph.conflictBehavior"] = conflictBehavior },
+            }, cancellationToken);
+        if (session?.UploadUrl is null || !Uri.TryCreate(session.UploadUrl, UriKind.Absolute, out var uploadUrl)
+            || uploadUrl.Scheme != Uri.UriSchemeHttps)
+            throw new GraphException(System.Net.HttpStatusCode.BadGateway, null, "Graph returned no usable upload session URL.");
+
+        var client = httpClientFactory.CreateClient(ContentClientName);
+        try
+        {
+            var buffer = new byte[_upload.ChunkBytes];
+            long offset = 0;
+            while (offset < length)
+            {
+                var count = (int)Math.Min(buffer.Length, length - offset);
+                await content.ReadExactlyAsync(buffer.AsMemory(0, count), cancellationToken);
+                using var response = await PutChunkAsync(client, uploadUrl, buffer, count, offset, length, cancellationToken);
+                offset += count;
+                if (response.StatusCode is HttpStatusCode.OK or HttpStatusCode.Created)
+                    return await ReadJsonOrDefaultAsync<DriveItem>(response, cancellationToken)
+                        ?? throw new GraphException(response.StatusCode, null, "Graph returned no item for the upload.");
+            }
+            throw new GraphException(HttpStatusCode.BadGateway, null, "The upload session ended without creating the file.");
+        }
+        catch
+        {
+            // Abandon the session so OneDrive frees the partial upload.
+            try
+            {
+                using var cancel = await client.DeleteAsync(uploadUrl, CancellationToken.None);
+            }
+            catch (HttpRequestException)
+            {
+                // It expires on its own.
+            }
+            throw;
+        }
+    }
+
+    private async Task<HttpResponseMessage> PutChunkAsync(
+        HttpClient client, Uri uploadUrl, byte[] buffer, int count, long offset, long length, CancellationToken cancellationToken)
+    {
+        for (var attempt = 0; ; attempt++)
+        {
+            var chunk = new ByteArrayContent(buffer, 0, count);
+            chunk.Headers.ContentRange = new ContentRangeHeaderValue(offset, offset + count - 1, length);
+            var response = await client.PutAsync(uploadUrl, chunk, cancellationToken);
+            if (response.IsSuccessStatusCode)
+                return response;
+
+            using (response)
+            {
+                var transient = (int)response.StatusCode >= 500 || response.StatusCode == HttpStatusCode.TooManyRequests;
+                if (transient && attempt < _retry.MaxRetries)
+                {
+                    await _retry.Delay(response.Headers.RetryAfter?.Delta ?? TimeSpan.FromSeconds(Math.Pow(2, attempt)), cancellationToken);
+                    continue;
+                }
+                throw await ToExceptionAsync(response, null, cancellationToken);
+            }
+        }
+    }
+
+    private static async Task<T?> ReadJsonOrDefaultAsync<T>(HttpResponseMessage response, CancellationToken cancellationToken)
+    {
+        if (response.StatusCode == HttpStatusCode.NoContent || response.Content.Headers.ContentLength == 0)
+            return default;
+        return await response.Content.ReadFromJsonAsync<T>(Json, cancellationToken);
+    }
 
     public Task<T> GetJsonAsync<T>(string account, string relativeUrl, CancellationToken cancellationToken) =>
         GetJsonAsync<T>(account, new Uri(relativeUrl, UriKind.Relative), cancellationToken);
@@ -153,6 +311,27 @@ public sealed class GraphClient(
             error?.Message ?? $"Graph returned {(int)response.StatusCode} {response.ReasonPhrase}.",
             retryAfter);
     }
+}
+
+public sealed class UploadSession
+{
+    public string? UploadUrl { get; set; }
+}
+
+/// <summary>An async operation's monitor response.</summary>
+public sealed class AsyncOperationStatus
+{
+    /// <summary>notStarted, inProgress, completed, failed, or another value Graph adds.</summary>
+    public string? Status { get; set; }
+    public string? ResourceId { get; set; }
+    public double? PercentageComplete { get; set; }
+    public AsyncOperationError? Error { get; set; }
+}
+
+public sealed class AsyncOperationError
+{
+    public string? Code { get; set; }
+    public string? Message { get; set; }
 }
 
 /// <summary>A file is larger than the caller allows.</summary>
