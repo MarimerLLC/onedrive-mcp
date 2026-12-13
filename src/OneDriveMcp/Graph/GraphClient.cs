@@ -266,7 +266,17 @@ public sealed class GraphClient(
     /// The bytes of a file. Fails, without reading the rest, once more than
     /// <paramref name="maxBytes"/> arrive.
     /// </summary>
-    public async Task<byte[]> DownloadAsync(string account, ItemAddress item, long maxBytes, CancellationToken cancellationToken)
+    public Task<byte[]> DownloadAsync(string account, ItemAddress item, long maxBytes, CancellationToken cancellationToken) =>
+        DownloadStreamAsync(account, item, (response, ct) => ReadCappedAsync(response, maxBytes, ct), cancellationToken);
+
+    /// <summary>
+    /// Opens a file's content and hands the response to <paramref name="consume"/>, which reads
+    /// the body as a stream (nothing is buffered here). Graph's redirect to a pre-authenticated
+    /// URL is followed by the content client, so the bearer token never leaves Graph.
+    /// </summary>
+    public async Task<T> DownloadStreamAsync<T>(
+        string account, ItemAddress item, Func<HttpResponseMessage, CancellationToken, Task<T>> consume,
+        CancellationToken cancellationToken)
     {
         using var response = await SendAsync(
             account, () => new HttpRequestMessage(HttpMethod.Get, item.Relation("content")), cancellationToken);
@@ -274,15 +284,14 @@ public sealed class GraphClient(
         if (response.StatusCode is HttpStatusCode.Found or HttpStatusCode.Redirect or HttpStatusCode.TemporaryRedirect
             && response.Headers.Location is { } location)
         {
-            // The redirect target is a short-lived pre-authenticated URL; the Graph token stays here.
             var content = httpClientFactory.CreateClient(ContentClientName);
             using var redirected = await content.GetAsync(location, HttpCompletionOption.ResponseHeadersRead, cancellationToken);
             if (!redirected.IsSuccessStatusCode)
                 throw new GraphException(redirected.StatusCode, null, $"Downloading the file content failed with {(int)redirected.StatusCode}.");
-            return await ReadCappedAsync(redirected, maxBytes, cancellationToken);
+            return await consume(redirected, cancellationToken);
         }
 
-        return await ReadCappedAsync(response, maxBytes, cancellationToken);
+        return await consume(response, cancellationToken);
     }
 
     private static async Task<byte[]> ReadCappedAsync(HttpResponseMessage response, long maxBytes, CancellationToken cancellationToken)

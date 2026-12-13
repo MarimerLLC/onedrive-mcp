@@ -58,8 +58,20 @@ across renames, and the name at the end lets a host keep the original file name.
 names saved files by tool and MIME type today, so the text block carries the name too.
 
 Embedded content goes through JSON-RPC as base64, so it has a size cap (`Download:InlineMaxBytes`,
-default 25 MiB). A larger file returns a tool error that gives its size and the cap. Larger
-downloads use the stash protocol in phase 6.
+default 25 MiB). A larger file returns a tool error that gives its size and the cap, and points
+to stash mode.
+
+**Larger files: `mode: "stash"`.** The server streams the file from Graph straight into its
+staging area (never whole in memory), up to `Attachments:MaxFileBytes` (default 256 MiB), and
+returns `{attachmentId, name, mimeType, size, expiresAt}`. The client fetches the bytes with
+`GET /attachments/{id}`, whose `Content-Disposition` carries the original file name, then
+`DELETE`s it; unfetched files expire with the staging TTL. RockBot's attachment gateway does all
+of this when `download_file` is listed under `inbound.tools`: the model passes `mode: "save"`,
+the gateway sends `stash` (or `inline` when the model passed a small `sizeHint`), and the model
+gets back `{path, name, size, mime}`, with the file saved under its real name. `mode: "inline"`
+returns JSON with `base64Content` (inline limit applies). `save` reaching the server means the
+host didn't handle it, and is refused with an explanation. mini-RockBot has no stash client, so
+it stays at 25 MiB.
 
 Text files the model should read rather than save use a separate tool, `read_text_file`. It
 returns the file's text as a plain text block, for files up to `Download:TextMaxBytes` (default
@@ -263,10 +275,9 @@ Each phase is one PR.
 4. **Sharing**: `create_sharing_link`.
 5. **Deploy and cut over**: `k8s/` manifests, release 1.0.0, then the [Migration](#migration)
    steps, which change the RockBot and lhotkalake-k8s repos in their own PRs.
-6. **Large downloads** (wanted; the 25 MiB inline cap is temporary): a `mode: "stash"` on
-   `download_file` that streams the file to the staging area and returns `{attachmentId, name, mime, size}`. RockBot's gateway already completes that
-   exchange (`GET`, then `DELETE`) when the tool is listed under `inbound.tools` and the model
-   passes `mode: "save"`. mini-RockBot has no stash client yet, so it is a follow-up there.
+6. **Large downloads** (done in 1.1.0): `mode: "stash"` and `mode: "inline"` on `download_file`;
+   see [Downloads](#downloads-an-embedded-binary-resource). mini-RockBot has no stash client yet,
+   so it is a follow-up there.
 
 Tests: unit tests for path and item addressing, conflict handling, upload chunking and the
 attachment store. Endpoint tests run against a fake Graph `HttpMessageHandler`. A manual live
