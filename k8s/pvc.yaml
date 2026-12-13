@@ -1,0 +1,13 @@
+# Token caches (/data/tokens/<account>.bin). Small, and only this pod mounts it.
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: onedrive-mcp-data
+  namespace: onedrive-mcp
+spec:
+  accessModes:
+    - ReadWriteOnce
+  storageClassName: longhorn
+  resources:
+    requests:
+      storage: 100Mi

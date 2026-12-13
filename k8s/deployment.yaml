@@ -1,0 +1,142 @@
+# OneDrive MCP server on lhotkalake.
+# All resources are pinned to the onedrive-mcp namespace.
+#   0. kubectl apply -f k8s/namespace.yaml
+#   1. Create the secret (see k8s/secret.example.yaml; never apply that file as it stands)
+#   2. kubectl apply -f k8s/pvc.yaml
+#   3. kubectl apply -f k8s/deployment.yaml
+#   4. Sign in each account: kubectl exec -it -n onedrive-mcp deploy/onedrive-mcp -- onedrive-mcp signin <account>
+#
+# In-cluster clients: http://onedrive-mcp.onedrive-mcp.svc.cluster.local:8080/mcp
+# Tailnet clients:    https://onedrive-mcp.tail920062.ts.net/mcp (no Funnel; never public)
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: onedrive-mcp
+  namespace: onedrive-mcp
+  labels:
+    app: onedrive-mcp
+spec:
+  replicas: 1
+  # One pod owns the RWO token-cache volume, and staged attachments live in its memory index.
+  strategy:
+    type: Recreate
+  selector:
+    matchLabels:
+      app: onedrive-mcp
+  template:
+    metadata:
+      labels:
+        app: onedrive-mcp
+    spec:
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 1654
+        runAsGroup: 1654
+        fsGroup: 1654
+      containers:
+        - name: onedrive-mcp
+          image: docker.io/rockylhotka/marimer-onedrive-mcp:1.0.0
+          ports:
+            - containerPort: 8080
+              name: http
+          env:
+            # The "OneDrive MCP" app registration in rockylhotka.onmicrosoft.com (public client).
+            - name: OneDrive__ClientId
+              value: "ecbe9047-2912-484a-912f-eae546352580"
+            - name: OneDrive__Accounts__personal__Tenant
+              value: "consumers"
+            - name: OneDrive__Accounts__personal__LoginHint
+              value: "rockyl@outlook.com"
+            - name: OneDrive__Accounts__marimer__Tenant
+              value: "organizations"
+            - name: OneDrive__Accounts__marimer__LoginHint
+              value: "rocky@marimer.llc"
+            - name: Mcp__ApiKeys__0
+              valueFrom:
+                secretKeyRef:
+                  name: onedrive-mcp-secrets
+                  key: api-key
+            - name: Mcp__ApiKeys__1
+              valueFrom:
+                secretKeyRef:
+                  name: onedrive-mcp-secrets
+                  key: api-key-2
+                  optional: true
+          volumeMounts:
+            - name: data
+              mountPath: /data
+            - name: staging
+              mountPath: /staging
+          livenessProbe:
+            httpGet:
+              path: /healthz
+              port: http
+            initialDelaySeconds: 10
+            periodSeconds: 30
+          readinessProbe:
+            httpGet:
+              path: /healthz
+              port: http
+            initialDelaySeconds: 3
+            periodSeconds: 10
+          resources:
+            requests:
+              memory: "96Mi"
+              cpu: "50m"
+            limits:
+              # A 25 MiB download or base64 upload is held a few times over while it is encoded.
+              memory: "768Mi"
+              cpu: "1"
+      volumes:
+        - name: data
+          persistentVolumeClaim:
+            claimName: onedrive-mcp-data
+        - name: staging
+          # Staged /attachments files (Attachments:MaxTotalBytes is 1 GiB).
+          emptyDir:
+            sizeLimit: 1536Mi
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: onedrive-mcp
+  namespace: onedrive-mcp
+  labels:
+    app: onedrive-mcp
+spec:
+  type: ClusterIP
+  ports:
+    - port: 8080
+      targetPort: http
+      protocol: TCP
+      name: http
+  selector:
+    app: onedrive-mcp
+---
+# Tailnet access for clients outside the cluster (mini-RockBot in Docker Compose). Never public:
+# the API key is the only gate, so Funnel stays off.
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata:
+  name: onedrive-mcp-tailscale
+  namespace: onedrive-mcp
+  annotations:
+    tailscale.com/hostname: onedrive-mcp
+    # The operator's default tag (tag:k8s) is not permitted by the tailnet ACL.
+    tailscale.com/tags: tag:k8s-operator
+    tailscale.com/funnel: "false"
+spec:
+  ingressClassName: tailscale
+  tls:
+    - hosts:
+        - onedrive-mcp.tail920062.ts.net
+  rules:
+    - http:
+        paths:
+          - path: /
+            pathType: Prefix
+            backend:
+              service:
+                name: onedrive-mcp
+                port:
+                  number: 8080
