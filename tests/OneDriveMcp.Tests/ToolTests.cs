@@ -133,7 +133,8 @@ public sealed class ToolTests
         var result = await CallAsync(factory, "download_file", new() { ["account"] = "personal", ["itemId"] = "P1" });
 
         Assert.IsTrue(result.IsError);
-        StringAssert.Contains(Text(result), "over download_file's 3-byte limit");
+        StringAssert.Contains(Text(result), "over the 3-byte limit for mode 'file'");
+        StringAssert.Contains(Text(result), "Use mode 'stash'");
         Assert.IsFalse(factory.Graph.Requests.Any(r => r.Url.Contains("/content")));
     }
 

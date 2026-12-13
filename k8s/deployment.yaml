@@ -35,7 +35,7 @@ spec:
         fsGroup: 1654
       containers:
         - name: onedrive-mcp
-          image: docker.io/rockylhotka/marimer-onedrive-mcp:1.0.0
+          image: docker.io/rockylhotka/marimer-onedrive-mcp:1.1.0
           ports:
             - containerPort: 8080
               name: http

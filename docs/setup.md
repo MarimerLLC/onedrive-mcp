@@ -100,16 +100,19 @@ items to `upload_file` and the bridge sends the bytes:
   "thresholdBytes": 262144,
   "uploadFieldName": "file",
   "endpointPath": "/attachments",
-  "outbound": { "paramPaths": ["files[*]"] }
+  "outbound": { "paramPaths": ["files[*]"] },
+  "inbound": { "tools": ["download_file"] }
 }
 ```
 
-Downloads need no configuration: RockBot and mini-RockBot both save the embedded file that
-`download_file` returns.
+Downloads up to 25 MiB need no configuration: RockBot and mini-RockBot both save the embedded
+file that `download_file` returns. The `inbound` entry lets RockBot's model pass
+`mode: "save"`: the gateway asks for a stash, fetches it from `/attachments`, and saves it under
+its real name, for files up to `Attachments:MaxFileBytes`.
 
 | Setting | Default | |
 |---|---|---|
-| `Download:InlineMaxBytes` | 25 MiB | largest `download_file` |
+| `Download:InlineMaxBytes` | 25 MiB | largest `download_file` in `file` or `inline` mode (`stash` goes to `Attachments:MaxFileBytes`) |
 | `Download:TextMaxBytes` | 256 KiB | largest `read_text_file` |
 | `Upload:InlineMaxBytes` | 25 MiB | largest `base64Content` or `write_text_file` text |
 | `Upload:SimpleUploadMaxBytes` | 4 MiB | above this, an upload session |

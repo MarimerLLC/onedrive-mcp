@@ -36,6 +36,9 @@ operator; you can't fix it, so report it.
 - `download_file` returns the file itself as an embedded resource (up to 25 MiB). Hosts
   that save files (RockBot, mini-RockBot) put it on disk for you; the bytes don't come
   back as text. Use it for anything you need as a file.
+- Bigger files (up to 256 MiB) need `mode: "stash"`, which returns an `attachmentId` to fetch
+  from the server's `GET /attachments/{id}`. Only clients that reach the server directly can
+  do that; through this aggregator, downloads stop at 25 MiB.
 
 ## Writing
 

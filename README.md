@@ -9,8 +9,8 @@ is a OneDrive path.
 
 One deployment serves several Microsoft accounts (work/school and personal).
 
-Status: 1.0.0, deployed on lhotkalake (namespace `onedrive-mcp`). Phase 6 (stash downloads over
-25 MiB) is next.
+Status: 1.1.0, deployed on lhotkalake (namespace `onedrive-mcp`). All six phases of the design are
+done.
 
 - [docs/design.md](docs/design.md): design, tools and phase plan
 - [docs/setup.md](docs/setup.md): app registration, configuration, sign-in, deployment
