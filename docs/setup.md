@@ -2,14 +2,16 @@
 
 ## 1. App registration (once)
 
-The server signs in with its own Entra app registration in the Marimer tenant. It is a public
-client (device code flow, no secret) that accepts work/school and personal Microsoft accounts,
-with the delegated Graph scopes `Files.ReadWrite`, `User.Read` and `offline_access`.
+The server signs in with its own Entra app registration, "OneDrive MCP"
+(`ecbe9047-2912-484a-912f-eae546352580`), in the `rockylhotka.onmicrosoft.com` directory. It is a
+public client (device code flow, no secret) that accepts work/school and personal Microsoft
+accounts, with the delegated Graph scopes `Files.ReadWrite`, `User.Read` and `offline_access`.
 
-From Git Bash, signed in to the Marimer tenant as a user who can create applications:
+It already exists. To recreate it, run this from Git Bash, signed in to that directory as a user
+who can create applications:
 
 ```bash
-az login --tenant 67a89551-8ce9-4b3a-84bf-51ab72cf2a47 --allow-no-subscriptions
+az login --tenant rockylhotka.onmicrosoft.com --allow-no-subscriptions
 
 az rest --method POST --url https://graph.microsoft.com/v1.0/applications \
   --headers Content-Type=application/json --body '{
