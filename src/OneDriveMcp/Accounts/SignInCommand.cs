@@ -1,4 +1,5 @@
 using Microsoft.Extensions.Options;
+using MsalException = Microsoft.Identity.Client.MsalException;
 
 namespace OneDriveMcp.Accounts;
 
@@ -65,14 +66,30 @@ internal static class SignInCommand
 
         using var cancel = new CancellationTokenSource();
         Console.CancelKeyPress += (_, e) => { e.Cancel = true; cancel.Cancel(); };
-        var username = await tokens.SignInWithDeviceCodeAsync(
-            account,
-            code =>
-            {
-                Console.WriteLine(code.Message);
-                return Task.CompletedTask;
-            },
-            cancel.Token);
+        string username;
+        try
+        {
+            username = await tokens.SignInWithDeviceCodeAsync(
+                account,
+                code =>
+                {
+                    Console.WriteLine(code.Message);
+                    return Task.CompletedTask;
+                },
+                cancel.Token);
+        }
+        catch (OperationCanceledException)
+        {
+            Console.Error.WriteLine("Sign-in cancelled.");
+            return 1;
+        }
+        catch (MsalException ex)
+        {
+            // AADSTS700016 here usually means a brand-new app registration has not reached the
+            // personal-account directory yet; it clears within minutes.
+            Console.Error.WriteLine($"Sign-in for '{account}' failed ({ex.ErrorCode}): {ex.Message}");
+            return 1;
+        }
 
         var hint = options.Accounts[account].LoginHint;
         if (!string.IsNullOrWhiteSpace(hint) && !string.Equals(hint, username, StringComparison.OrdinalIgnoreCase))
