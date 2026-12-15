@@ -1,0 +1,15 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16">
+  <!-- The 16-32 px version of onedrive-mcp.svg: no outline on the cloud and a plain amber folder, so the
+       shapes stay readable in a tab; the core sits on the bottom edge. -->
+  <rect width="16" height="16" rx="3" fill="#04162e"/>
+  <g fill="#3d5068">
+    <circle cx="5" cy="7" r="2.8"/>
+    <circle cx="8.4" cy="5.2" r="3.6"/>
+    <circle cx="11.3" cy="7.2" r="2.5"/>
+    <rect x="1.6" y="6.4" width="12.8" height="4.6" rx="2.3"/>
+  </g>
+  <path d="M5.4 6.1h2.2l0.8 0.9h2.7v3.1H5.4z" fill="#f5a94b"/>
+  <path d="M8 11V12" stroke="#7d90a6" stroke-width="1.2"/>
+  <circle cx="8" cy="13.4" r="1.9" fill="#04162e"/>
+  <circle cx="8" cy="13.4" r="1.5" fill="#4bcfe1"/>
+</svg>

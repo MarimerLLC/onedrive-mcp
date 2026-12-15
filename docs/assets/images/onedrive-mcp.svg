@@ -1,0 +1,35 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64">
+  <!-- onedrive-mcp: a cloud drive holding a folder, wired into one glowing core. RockBot's colours, as in
+       Scheduler's and Adjutant's icons: navy #04162e, amber crest #f5a94b, steel plating #506070, cyan eye
+       glow #4bcfe1. Deliberately not Microsoft's OneDrive mark: one steel cloud, no blue.
+       onedrive-mcp.ico holds PNG renders of this (48 to 256 px) and of onedrive-mcp-small.svg (16 to 32 px);
+       onedrive-mcp.png is this at 512 px. -->
+  <defs>
+    <filter id="glow" x="-40%" y="-40%" width="180%" height="180%">
+      <feGaussianBlur stdDeviation="1.6" result="blur"/>
+      <feMerge><feMergeNode in="blur"/><feMergeNode in="SourceGraphic"/></feMerge>
+    </filter>
+  </defs>
+  <rect width="64" height="64" rx="14" fill="#04162e"/>
+  <!-- link from the cloud to the core -->
+  <path d="M32 42V50" stroke="#506070" stroke-width="3" stroke-linecap="round"/>
+  <!-- cloud: steel outline, then the plating on top -->
+  <g fill="#506070">
+    <circle cx="21" cy="30" r="9.2"/>
+    <circle cx="33" cy="23" r="12.2"/>
+    <circle cx="45" cy="30" r="8.2"/>
+    <rect x="9.3" y="28.3" width="45.4" height="15.4" rx="7.7"/>
+  </g>
+  <g fill="#33465e">
+    <circle cx="21" cy="30" r="7.8"/>
+    <circle cx="33" cy="23" r="10.8"/>
+    <circle cx="45" cy="30" r="6.8"/>
+    <rect x="10.7" y="29.7" width="42.6" height="12.6" rx="6.3"/>
+  </g>
+  <!-- folder: back with its tab, then the front -->
+  <path d="M23 25.5a1.8 1.8 0 0 1 1.8-1.8h4.6l2 2.3h7.8a1.8 1.8 0 0 1 1.8 1.8v8.4a1.8 1.8 0 0 1-1.8 1.8H24.8a1.8 1.8 0 0 1-1.8-1.8z" fill="#c97a2b"/>
+  <path d="M23 29.2a1.8 1.8 0 0 1 1.8-1.8h14.4a1.8 1.8 0 0 1 1.8 1.8v6.7a1.8 1.8 0 0 1-1.8 1.8H24.8a1.8 1.8 0 0 1-1.8-1.8z" fill="#f5a94b"/>
+  <!-- core -->
+  <circle cx="32" cy="53" r="6.5" fill="#04162e" stroke="#506070" stroke-width="1.5"/>
+  <circle cx="32" cy="53" r="3.8" fill="#4bcfe1" filter="url(#glow)"/>
+</svg>
